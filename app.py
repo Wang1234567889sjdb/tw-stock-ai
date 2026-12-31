@@ -2,6 +2,7 @@ import sqlite3
 from datetime import datetime
 import numpy as np
 import pandas as pd
+import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor, RandomForestClassifier
@@ -10,9 +11,9 @@ import streamlit as st
 import yfinance as yf
 from xgboost import XGBClassifier
 
-st.set_page_config(page_title="台股 AI 雙引擎預測與資金配置 V6", layout="wide")
-st.title("台股 AI 雙引擎預測、智慧診斷與選股系統 V6")
-st.caption("整合雙引擎預測（機率＋目標價）、AI 盤勢診斷、凱利資金配置、停損停利回測與多股雷達（僅供研究參考）")
+st.set_page_config(page_title="台股 AI 全景視覺化量化系統 V7", layout="wide")
+st.title("台股 AI 雙引擎預測與全景視覺化儀表板 V7")
+st.caption("四層技術共振圖、AI信心指針、多維雷達圖、報酬分佈與多股氣泡象限圖（僅供研究參考）")
 
 with st.sidebar:
     st.header("1. 核心標的與 AI 策略")
@@ -174,35 +175,51 @@ k3.metric("AUC / 準確率", f"{auc:.2f} / {acc*100:.0f}%")
 k4.metric(f"勝率({len(trig)}次)", f"{win_r*100:.1f}%" if len(trig) else "0次", f"賺賠比 {payoff:.2f}")
 k5.metric("策略總報酬", f"{s_ret*100:+.1f}%", f"買進持有{b_ret*100:+.1f}%")
 
-t1, t2, t3, t4, t5 = st.tabs(["1. AI預測與訊號圖", "2. 資金與回撤回測", "3. 自選股批次雷達", "4. AI診斷與因子", "5. 報表與資料庫"])
+t1, t2, t3, t4, t5 = st.tabs(["1. 四層全景預測圖", "2. 資金回撤與分佈", "3. 多股氣泡象限雷達", "4. AI指針與雷達圖", "5. 報表與資料庫"])
 
 with t1:
     pdf = test_df.tail(120)
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05, row_heights=[0.72, 0.28])
-    fig.add_trace(go.Candlestick(x=pdf.index, open=pdf["Open"], high=pdf["High"], low=pdf["Low"], close=pdf["Close"], name="K線"), row=1, col=1)
+    fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.50, 0.16, 0.17, 0.17], subplot_titles=(f"{ticker} K線、布林雲帶與策略買點", "成交量（紅漲綠跌）", "RSI(14) 強弱指標", "AI 每日看漲機率"))
+    fig.add_trace(go.Scatter(x=pdf.index, y=pdf["bb_up"], name="布林上軌", line=dict(color="rgba(128,128,128,0.3)", width=1)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=pdf.index, y=pdf["bb_lo"], name="布林雲帶", fill="tonexty", fillcolor="rgba(173,216,230,0.18)", line=dict(color="rgba(128,128,128,0.3)", width=1)), row=1, col=1)
+    fig.add_trace(go.Candlestick(x=pdf.index, open=pdf["Open"], high=pdf["High"], low=pdf["Low"], close=pdf["Close"], increasing_line_color="#ef5350", decreasing_line_color="#26a69a", name="K線"), row=1, col=1)
     for col, nm, clr in [("ma5", "MA5", "#1f77b4"), ("ma20", "MA20", "#ff7f0e"), ("ma60", "MA60", "#2ca02c")]:
         fig.add_trace(go.Scatter(x=pdf.index, y=pdf[col], name=nm, line=dict(color=clr, width=1.2)), row=1, col=1)
     buys = pdf[pdf["signal"] == 1]
     fig.add_trace(go.Scatter(x=buys.index, y=buys["Low"] * 0.985, mode="markers", name="策略買點", marker=dict(symbol="triangle-up", size=12, color="#00cc96")), row=1, col=1)
-    fig.add_hline(y=pred_price, line_dash="dot", line_color="#00cc96", annotation_text=f"AI預估{horizon}日後:{pred_price:,.0f}", row=1, col=1)
-    fig.add_trace(go.Scatter(x=pdf.index, y=pdf["prob_up"], name="看漲機率", line=dict(color="#ab63fa", width=2)), row=2, col=1)
-    fig.add_hline(y=threshold, line_dash="dash", line_color="red", row=2, col=1)
-    fig.update_layout(xaxis_rangeslider_visible=False, height=580)
+    fig.add_hline(y=pred_price, line_dash="dot", line_color="#00cc96", annotation_text=f"AI預估:{pred_price:,.0f}", row=1, col=1)
+    v_clrs = ["#ef5350" if c >= o else "#26a69a" for c, o in zip(pdf["Close"], pdf["Open"])]
+    fig.add_trace(go.Bar(x=pdf.index, y=pdf["Volume"] / 1000.0, name="成交量(張)", marker_color=v_clrs), row=2, col=1)
+    fig.add_trace(go.Scatter(x=pdf.index, y=pdf["rsi_14"], name="RSI(14)", line=dict(color="#ffa15a", width=1.5)), row=3, col=1)
+    fig.add_hline(y=70, line_dash="dot", line_color="red", row=3, col=1)
+    fig.add_hline(y=30, line_dash="dot", line_color="green", row=3, col=1)
+    fig.add_trace(go.Scatter(x=pdf.index, y=pdf["prob_up"], name="看漲機率", fill="tozeroy", fillcolor="rgba(171,99,250,0.15)", line=dict(color="#ab63fa", width=2)), row=4, col=1)
+    fig.add_hline(y=threshold, line_dash="dash", line_color="red", row=4, col=1)
+    fig.update_layout(xaxis_rangeslider_visible=False, height=820, hovermode="x unified")
     st.plotly_chart(fig, use_container_width=True)
 
 with t2:
     step_bt["dd"] = step_bt["strat_eq"] / step_bt["strat_eq"].cummax() - 1
-    eq_fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32])
+    eq_fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32], subplot_titles=("累計資金成長曲線", "策略最大回撤水下圖 (%)"))
     eq_fig.add_trace(go.Scatter(x=step_bt.index, y=step_bt["strat_eq"], name="AI策略淨值", line=dict(color="#00cc96", width=2.5)), row=1, col=1)
-    eq_fig.add_trace(go.Scatter(x=step_bt.index, y=step_bt["bh_eq"], name="買進持有", line=dict(dash="dot")), row=1, col=1)
-    eq_fig.add_trace(go.Scatter(x=step_bt.index, y=step_bt["dd"] * 100, name="策略回撤(%)", fill="tozeroy", line=dict(color="#ef553b")), row=2, col=1)
-    eq_fig.update_layout(height=480)
+    eq_fig.add_trace(go.Scatter(x=step_bt.index, y=step_bt["bh_eq"], name="買進持有", line=dict(dash="dot", color="#ffa15a")), row=1, col=1)
+    eq_fig.add_trace(go.Scatter(x=step_bt.index, y=step_bt["dd"] * 100, name="回撤(%)", fill="tozeroy", line=dict(color="#ef553b")), row=2, col=1)
+    eq_fig.update_layout(height=460)
     st.plotly_chart(eq_fig, use_container_width=True)
     if len(trig) > 0:
-        st.dataframe(trig.groupby("exit_reason").agg(次數=("net_ret", "count"), 勝率=("net_ret", lambda s: (s > 0).mean()), 平均淨報酬=("net_ret", "mean")).style.format({"勝率": "{:.1%}", "平均淨報酬": "{:+.2%}"}), use_container_width=True)
+        b1, b2 = st.columns(2)
+        with b1:
+            hist_fig = px.histogram(trig, x=trig["net_ret"] * 100, nbins=15, title="單筆交易淨報酬分佈 (%)", labels={"x": "單筆報酬 (%)", "count": "次數"}, color_discrete_sequence=["#636efa"])
+            hist_fig.add_vline(x=0, line_dash="dash", line_color="red")
+            st.plotly_chart(hist_fig, use_container_width=True)
+        with b2:
+            rsn_df = trig["exit_reason"].value_counts().reset_index()
+            rsn_df.columns = ["出場原因", "次數"]
+            pie_fig = px.pie(rsn_df, names="出場原因", values="次數", hole=0.45, title="出場原因佔比圓餅圖")
+            st.plotly_chart(pie_fig, use_container_width=True)
 
 with t3:
-    if st.button("啟動 AI 批次預測全部自選股", type="primary"):
+    if st.button("啟動 AI 批次掃描並繪製象限圖", type="primary"):
         rows = []
         for code in [c.strip() for c in watchlist_raw.split(",") if c.strip()]:
             df_s = load_ohlcv(f"{code}.TW", period)
@@ -215,40 +232,24 @@ with t3:
                 p_now = float(mc.predict_proba(lt[fcols])[0, 1])
                 r_est = float(mr.predict(lt[fcols])[0])
                 z_now = bool(check_zone(lt, strategy_mode).tolist()[0])
-                rows.append({"代號": code, "現價": c_now, f"預估{horizon}日價": c_now * (1 + r_est), "預估漲跌": r_est, "上漲機率": p_now, "符合位階": "是" if z_now else "否", "AI建議": "低檔達標關注" if (p_now >= threshold and z_now) else "觀望"})
+                rows.append({"代號": code, "現價": c_now, f"預估{horizon}日價": c_now * (1 + r_est), "預估漲跌(%)": r_est * 100, "上漲機率(%)": p_now * 100, "符合位階": "是" if z_now else "否", "AI建議": "低檔達標關注" if (p_now >= threshold and z_now) else "觀望"})
         if rows:
-            st.dataframe(pd.DataFrame(rows).sort_values("上漲機率", ascending=False).style.format({"現價": "{:,.1f}", f"預估{horizon}日價": "{:,.1f}", "預估漲跌": "{:+.2%}", "上漲機率": "{:.1%}"}), use_container_width=True)
+            rdf = pd.DataFrame(rows).sort_values("上漲機率(%)", ascending=False)
+            bub_fig = px.scatter(rdf, x="上漲機率(%)", y="預估漲跌(%)", size="現價", color="AI建議", text="代號", title="自選股 AI 機會象限圖（右上角為高機率＋高潛在報酬）", size_max=40)
+            bub_fig.add_vline(x=threshold * 100, line_dash="dash", line_color="red")
+            bub_fig.add_hline(y=0, line_dash="dot", line_color="gray")
+            bub_fig.update_traces(textposition="top center")
+            st.plotly_chart(bub_fig, use_container_width=True)
+            st.dataframe(rdf.style.format({"現價": "{:,.1f}", f"預估{horizon}日價": "{:,.1f}", "預估漲跌(%)": "{:+.2f}%", "上漲機率(%)": "{:.1f}%"}), use_container_width=True)
 
 with t4:
-    st.subheader("AI 量化分析師即時診斷報告")
-    alloc_amt = init_cap * kelly_f
-    shares_est = int(alloc_amt // lat_close)
-    bias_now = float(lat["bias_20"].tolist()[0]) * 100
-    diag = [
-        f"- **模型可信度體檢**：測試集 `AUC = {auc:.2f}`（{'具備統計區辨力，可作為輔助參考' if auc >= 0.52 else '偏弱，建議切換模型或調整持有天數'}）。",
-        f"- **目前位階與訊號**：最新收盤 `{lat_close:,.1f}` 元，月線乖離 `{bias_now:+.2f}%`，{'符合' if lat_zone else '不符合'}「{strategy_mode[:4]}」進場條件；AI 預估 {horizon} 日後目標價為 `{pred_price:,.1f}` 元（`{pred_ret*100:+.2f}%`）。",
-        f"- **半凱利資金配置建議**：依歷史勝率 `{win_r*100:.1f}%` 與賺賠比 `{payoff:.2f}` 計算，建議單筆投入總資金的 **`{kelly_f*100:.1f}%`**（約 **`{alloc_amt:,.0f}` 元**，可買約 **`{shares_est:,}` 股**），嚴格執行 `{lat_close*(1-sl_pct):,.0f}` 元停損。",
-    ]
-    st.markdown("\n".join(diag))
-    c_a, c_b = st.columns(2)
-    with c_a:
-        st.bar_chart(pd.DataFrame({"因子": features, "重要度": clf_model.feature_importances_}).sort_values("重要度", ascending=False).set_index("因子"))
-    with c_b:
-        lv = lat[features].T
-        lv.columns = ["最新數值"]
-        st.dataframe(lv.style.format("{:.4f}"), use_container_width=True)
-
-with t5:
-    cols = ["Close", "bias_20", "bb_b", "prob_up", "signal", "exit_reason", "net_ret"]
-    st.dataframe(test_df[cols].tail(25).style.format({"Close": "{:.1f}", "bias_20": "{:.2%}", "bb_b": "{:.2f}", "prob_up": "{:.1%}", "net_ret": "{:+.2%}"}), use_container_width=True)
-    d1, d2 = st.columns(2)
-    with d1:
-        st.download_button("下載 CSV 回測報表", test_df[cols].to_csv().encode("utf-8-sig"), f"{stock_id}_v6_backtest.csv", "text/csv")
-    with d2:
-        if st.button("寫入資料庫紀錄"):
-            conn = sqlite3.connect("tw_quant_history.db")
-            conn.execute("CREATE TABLE IF NOT EXISTS logs (time TEXT, stock TEXT, date TEXT, close REAL, pred_price REAL, prob REAL)")
-            conn.execute("INSERT INTO logs VALUES (?, ?, ?, ?, ?, ?)", (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), ticker, lat_date, lat_close, pred_price, lat_prob))
-            conn.commit()
-            conn.close()
-            st.success("已成功寫入預測紀錄！")
+    g1, g2 = st.columns(2)
+    with g1:
+        gauge = go.Figure(go.Indicator(
+            mode="gauge+number+delta", value=lat_prob * 100,
+            title={"text": f"AI 未來 {horizon} 日看漲信心指數 (%)"},
+            delta={"reference": threshold * 100, "increasing": {"color": "#00cc96"}},
+            gauge={"axis": {"range": [0, 100]}, "bar": {"color": "#636efa"}, "steps": [{"range":, "color": "rgba(239,85,59,0.2)"}, {"range": [45, threshold*100], "color": "rgba(255,161,90,0.2)"}, {"range": [threshold*100, 100], "color": "rgba(0,204,150,0.25)"}], "threshold": {"line": {"color": "red", "width": 3}, "value": threshold * 100}},
+        ))
+        gauge.update_layout(height=340)
+        st.plotly_chart(gauge, use_container_width=True)

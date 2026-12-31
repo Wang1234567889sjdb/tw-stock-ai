@@ -181,7 +181,7 @@ k3.metric("AUC / 準確率", f"{auc:.2f} / {acc*100:.0f}%")
 k4.metric(f"勝率({len(trig)}次)", f"{win_r*100:.1f}%" if len(trig) else "0次", f"賺賠比 {payoff:.2f}")
 k5.metric("策略總報酬", f"{s_ret*100:+.1f}%", f"買進持有{b_ret*100:+.1f}%")
 
-t1, t2, t3, t4, t5, t6, t7 = st.tabs(["1. 四層圖＋扇形", "2. 資金與熱力圖", "3. 多股氣泡雷達", "4. 三模型＋雷達", "5. 報表與資料庫", "6. 自動尋優＋VaR", "7. 全球機構武器庫"])
+t1, t2, t3, t4, t5, t6, t7, t8 = st.tabs(["1. 四層圖＋扇形", "2. 資金與熱力圖", "3. 多股氣泡雷達", "4. 三模型＋雷達", "5. 報表與資料庫", "6. 自動尋優＋VaR", "7. 全球機構武器庫", "8. 未來走勢與AI建議"])
 
 with t1:
     pdf = test_df.tail(120)
@@ -430,6 +430,66 @@ with t7:
             st.dataframe(alloc_df.style.format({"最佳建議權重(%)": "{:.1f}%", "建議投入金額(元)": "{:,.0f}"}), use_container_width=True)
         else:
             st.warning("請在左側自選股清單至少輸入 2 檔有效台股代號。")
+
+with t8:
+    st.subheader(f"{ticker} 未來 {horizon} 個交易日走勢推演與 AI 操盤建議書")
+
+    # 1. 多空情境與關鍵支撐壓力計算
+    recent_60 = feat_df.tail(60)
+    res_level = float(recent_60["High"].max())
+    sup_level = float(recent_60["Low"].min())
+    ma20_now = float(lat["ma20"].iat[0])
+    rsi_now = float(lat["rsi_14"].iat[0])
+
+    # 綜合評估分數 (0~100)
+    score = 50.0
+    score += (lat_prob - 0.5) * 80
+    score += 10 if lat_close > ma20_now else -10
+    score += 10 if rsi_now < 40 else (-10 if rsi_now > 70 else 0)
+    score = max(0.0, min(100.0, score))
+
+    if score >= 65 and lat_buy:
+        verdict = "偏多布局（符合策略買點）"
+        action_tip = f"目前處於相對低檔且 AI 看漲機率達 {lat_prob*100:.1f}%，可分批進場，跌破 {lat_close*(1-sl_pct):,.0f} 元嚴格停損。"
+    elif score >= 55:
+        verdict = "中性偏多（等待回測支撐）"
+        action_tip = f"短線動能尚可但未達最佳低接甜蜜點，建議等待回測月線 {ma20_now:,.0f} 元附近再觀察，不建議追高。"
+    else:
+        verdict = "保守觀望（避開震盪風險）"
+        action_tip = f"目前看漲機率僅 {lat_prob*100:.1f}% 或位階偏高，建議保留現金觀望，等待指標修正。"
+
+    st.success(f"**AI 綜合操盤結論：{verdict}（綜合評分 {score:.0f} / 100 分）**\n\n{action_tip}")
+
+    c_s1, c_s2, c_s3, c_s4 = st.columns(4)
+    c_s1.metric("上方波段壓力位", f"{res_level:,.1f} 元", f"距離 {(res_level/lat_close-1)*100:+.1f}%")
+    c_s2.metric("20日月線生命線", f"{ma20_now:,.1f} 元", "站穩偏多" if lat_close >= ma20_now else "月線反壓")
+    c_s3.metric("下方波段支撐位", f"{sup_level:,.1f} 元", f"距離 {(sup_level/lat_close-1)*100:+.1f}%")
+    c_s4.metric("建議停利目標價", f"{lat_close*(1+tp_pct):,.1f} 元", f"風控停損 {lat_close*(1-sl_pct):,.1f} 元")
+
+    # 2. 逐日預測走勢路徑表與圖表
+    days_idx = list((f"第 {i} 交易日" for i in range(1, horizon + 1)))
+    daily_step_ret = (1 + pred_ret) ** (1 / horizon) - 1
+    proj_mid = list((lat_close * ((1 + daily_step_ret) ** i) for i in range(1, horizon + 1)))
+    proj_bull = list((lat_close * ((1 + daily_step_ret) ** i) + lat_close * daily_vol * np.sqrt(i) for i in range(1, horizon + 1)))
+    proj_bear = list((lat_close * ((1 + daily_step_ret) ** i) - lat_close * daily_vol * np.sqrt(i) for i in range(1, horizon + 1)))
+
+    proj_fig = go.Figure()
+    proj_fig.add_trace(go.Scatter(x=days_idx, y=proj_bull, name="樂觀情境 (+1σ)", line=dict(color="#00cc96", dash="dot")))
+    proj_fig.add_trace(go.Scatter(x=days_idx, y=proj_bear, name="悲觀情境 (-1σ)", fill="tonexty", fillcolor="rgba(0,204,150,0.12)", line=dict(color="#ef553b", dash="dot")))
+    proj_fig.add_trace(go.Scatter(x=days_idx, y=proj_mid, name="AI 基準預測走勢", mode="lines+markers", line=dict(color="#636efa", width=3)))
+    proj_fig.add_hline(y=lat_close, line_dash="dash", line_color="gray", annotation_text=f"目前現價 {lat_close:,.0f}")
+    proj_fig.update_layout(title=f"未來 {horizon} 個交易日逐日預測走勢區間圖", height=360)
+    st.plotly_chart(proj_fig, use_container_width=True)
+
+    proj_table = pd.DataFrame({
+        "預測時間": days_idx,
+        "悲觀下緣價(元)": proj_bear,
+        "AI 基準預測價(元)": proj_mid,
+        "樂觀上緣價(元)": proj_bull,
+        "預期累計漲跌": list(((p / lat_close - 1) for p in proj_mid)),
+    })
+    st.dataframe(proj_table.style.format({"悲觀下緣價(元)": "{:,.1f}", "AI 基準預測價(元)": "{:,.1f}", "樂觀上緣價(元)": "{:,.1f}", "預期累計漲跌": "{:+.2%}"}), use_container_width=True)
+
 
 
 

@@ -4,34 +4,33 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-import requests
 from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor, RandomForestClassifier
 from sklearn.metrics import accuracy_score, roc_auc_score
 import streamlit as st
 import yfinance as yf
 from xgboost import XGBClassifier
 
-st.set_page_config(page_title="台股全功能AI預測與選股旗艦版 V5", layout="wide")
-st.title("台股全功能 AI 價格預測、低接策略與選股系統 V5")
-st.caption("雙引擎預測（上漲機率＋預估目標價區間）｜整合技術面、大盤強弱與停損停利風控（僅供研究參考）")
+st.set_page_config(page_title="台股 AI 雙引擎預測與資金配置 V6", layout="wide")
+st.title("台股 AI 雙引擎預測、智慧診斷與選股系統 V6")
+st.caption("整合雙引擎預測（機率＋目標價）、AI 盤勢診斷、凱利資金配置、停損停利回測與多股雷達（僅供研究參考）")
 
 with st.sidebar:
-    st.header("1. 核心標的與策略")
+    st.header("1. 核心標的與 AI 策略")
     stock_id = st.text_input("台股代號（純數字）", value="2330").strip()
-    strategy_mode = st.selectbox("進場位階策略", ["逆勢低接（超跌反彈）", "AI 全市場判斷", "順勢突破（多頭動能）"])
-    model_type = st.selectbox("分類預測引擎", ["Random Forest", "XGBoost", "Gradient Boosting"])
-    period = st.selectbox("歷史訓練區間", ["2y", "3y", "5y"], index=1)
+    strategy_mode = st.selectbox("進場位階濾網", ["逆勢低接（超跌反彈）", "AI 全市場判斷", "順勢突破（多頭動能）"])
+    model_type = st.selectbox("AI 分類模型", ["Random Forest", "XGBoost", "Gradient Boosting"])
+    period = st.selectbox("歷史資料區間", ["2y", "3y", "5y"], index=1)
     st.header("2. 預測週期與門檻")
-    horizon = st.slider("預測持有交易日數 (N)", 3, 20, 10)
+    horizon = st.slider("預測持有天數 (N)", 3, 20, 10)
     min_goal = st.slider("有效上漲門檻 (%)", 0.0, 5.0, 1.0, 0.5) / 100.0
-    threshold = st.slider("買進機率門檻", 0.45, 0.80, 0.52, 0.01)
-    st.header("3. 風控與成本設定")
+    threshold = st.slider("AI 買進機率門檻", 0.45, 0.80, 0.52, 0.01)
+    st.header("3. 風控、成本與本金")
     use_sl_tp = st.checkbox("啟用停損停利風控", value=True)
     sl_pct = st.slider("停損點 (%)", 2.0, 15.0, 6.0, 0.5) / 100.0
     tp_pct = st.slider("停利點 (%)", 3.0, 30.0, 12.0, 1.0) / 100.0
     fee_disc = st.slider("手續費折數", 0.10, 1.00, 0.28, 0.02)
-    init_cap = st.number_input("初始本金（元）", 100000, 50000000, 1000000, 100000)
-    st.header("4. 自選股批次掃描")
+    init_cap = st.number_input("總投資本金（元）", 100000, 50000000, 1000000, 100000)
+    st.header("4. 自選股批次雷達")
     watchlist_raw = st.text_area("代號（逗號分隔）", "2330, 2317, 2454, 2303, 2881, 0050", height=68)
 
 @st.cache_data(ttl=3600)
@@ -44,21 +43,7 @@ def load_ohlcv(symbol: str, hist_period: str) -> pd.DataFrame:
     df.index = pd.to_datetime(df.index).tz_localize(None)
     return df.dropna()
 
-@st.cache_data(ttl=3600)
-def load_chips(code: str, start_date: str) -> pd.DataFrame:
-    try:
-        r = requests.get("https://finmindtrade.com", params={"dataset": "TaiwanStockInstitutionalInvestorsBuySell", "data_id": code, "start_date": start_date}, timeout=5).json()
-        if r.get("msg") != "success" or not r.get("data"):
-            return pd.DataFrame()
-        df = pd.DataFrame(r["data"])
-        df["net"] = (df["buy"] - df["sell"]) / 1000.0
-        piv = df.pivot_table(index="date", columns="name", values="net", aggfunc="sum").fillna(0)
-        piv.index = pd.to_datetime(piv.index)
-        return pd.DataFrame({"foreign_net": piv.get("Foreign_Investor", 0.0), "trust_net": piv.get("Investment_Trust", 0.0)}, index=piv.index)
-    except Exception:
-        return pd.DataFrame()
-
-def build_features(price_df, mkt_df, chip_df, days, goal, sl_tp, sl, tp):
+def build_features(price_df, mkt_df, days, goal, sl_tp, sl, tp):
     d = price_df.copy()
     c, h, l = d["Close"], d["High"], d["Low"]
     for k in (1, 3, 5, 10, 20):
@@ -83,14 +68,6 @@ def build_features(price_df, mkt_df, chip_df, days, goal, sl_tp, sl, tp):
         d["twii_ret5"] = d["twii"].ffill().pct_change(5)
         d["alpha_5d"] = d["ret_5d"] - d["twii_ret5"]
         fcols.extend(["twii_ret5", "alpha_5d"])
-    has_chip = False
-    if not chip_df.empty:
-        d = d.join(chip_df, how="left").fillna({"foreign_net": 0, "trust_net": 0})
-        vl = (d["Volume"] / 1000.0).replace(0, np.nan)
-        d["f_ratio5"] = d["foreign_net"].rolling(5).sum() / vl.rolling(5).sum()
-        d["t_ratio5"] = d["trust_net"].rolling(5).sum() / vl.rolling(5).sum()
-        fcols.extend(["f_ratio5", "t_ratio5"])
-        has_chip = True
     ca, ha, la = c.tolist(), h.tolist(), l.tolist()
     rets, reasons = [np.nan] * len(d), [""] * len(d)
     for i in range(len(d) - days):
@@ -107,7 +84,7 @@ def build_features(price_df, mkt_df, chip_df, days, goal, sl_tp, sl, tp):
         rets[i], reasons[i] = fr, rsn
     d["future_ret"], d["exit_reason"] = rets, reasons
     d["target"] = (d["future_ret"] > goal).astype(int)
-    return d, fcols, has_chip
+    return d, fcols
 
 def get_clf(name: str):
     if name == "XGBoost":
@@ -123,7 +100,7 @@ def check_zone(df_sub: pd.DataFrame, mode: str) -> pd.Series:
         return (df_sub["bias_20"] > 0) & (df_sub["ma5"] > df_sub["ma20"])
     return pd.Series(True, index=df_sub.index)
 
-def run_prediction(labeled_df: pd.DataFrame, fcols: list, m_name: str):
+def run_ai_engines(labeled_df: pd.DataFrame, fcols: list, m_name: str):
     sp = int(len(labeled_df) * 0.78)
     probs = np.full(len(labeled_df), np.nan)
     last_clf = None
@@ -152,10 +129,9 @@ if raw_p.empty or len(raw_p) < 150:
     st.stop()
 
 raw_m = load_ohlcv("^TWII", period)
-raw_c = load_chips(stock_id, raw_p.index.min().strftime("%Y-%m-%d"))
-feat_df, features, has_chips = build_features(raw_p, raw_m, raw_c, horizon, min_goal, use_sl_tp, sl_pct, tp_pct)
+feat_df, features = build_features(raw_p, raw_m, horizon, min_goal, use_sl_tp, sl_pct, tp_pct)
 labeled = feat_df.dropna(subset=features + ["future_ret"]).copy()
-test_df, clf_model, reg_model = run_prediction(labeled, features, model_type)
+test_df, clf_model, reg_model = run_ai_engines(labeled, features, model_type)
 
 cost = (0.001425 * fee_disc * 2) + 0.003
 zone_ok = check_zone(test_df, strategy_mode)
@@ -173,8 +149,7 @@ lat_vol = float(lat["vol_20d"].tolist()[0]) * np.sqrt(horizon)
 lat_prob = float(clf_model.predict_proba(lat[features])[0, 1])
 pred_ret = float(reg_model.predict(lat[features])[0])
 pred_price = lat_close * (1 + pred_ret)
-pred_high = lat_close * (1 + pred_ret + lat_vol)
-pred_low = lat_close * (1 + pred_ret - lat_vol)
+pred_high, pred_low = lat_close * (1 + pred_ret + lat_vol), lat_close * (1 + pred_ret - lat_vol)
 lat_zone = bool(check_zone(lat, strategy_mode).tolist()[0])
 lat_buy = (lat_prob >= threshold) and lat_zone
 
@@ -184,17 +159,96 @@ step_bt["bh_eq"] = init_cap * (1 + step_bt["future_ret"]).cumprod()
 s_ret = float(step_bt["strat_eq"].tolist()[-1]) / init_cap - 1
 b_ret = float(step_bt["bh_eq"].tolist()[-1]) / init_cap - 1
 
-st.info(f"**{ticker}** ｜ 策略：**{strategy_mode[:4]}** ｜ 預估 {horizon} 日目標價：**{pred_price:,.1f} 元**（區間 {pred_low:,.0f} ～ {pred_high:,.0f} 元）｜ 建議停損：**{lat_close*(1-sl_pct):,.0f} 元**")
+win_r = float((trig["net_ret"] > 0).mean()) if len(trig) > 0 else 0.0
+avg_win = float(trig[trig["net_ret"] > 0]["net_ret"].mean()) if (trig["net_ret"] > 0).any() else tp_pct
+avg_loss = abs(float(trig[trig["net_ret"] <= 0]["net_ret"].mean())) if (trig["net_ret"] <= 0).any() else sl_pct
+payoff = avg_win / max(avg_loss, 0.005)
+kelly_f = max(0.0, min(0.5, (win_r - (1 - win_r) / payoff) * 0.5))
+
+st.info(f"**{ticker}** ｜ 預估 {horizon} 日目標價：**{pred_price:,.1f} 元**（區間 {pred_low:,.0f} ～ {pred_high:,.0f} 元）｜ 停損價：**{lat_close*(1-sl_pct):,.0f} 元** ｜ 建議單筆倉位：**{kelly_f*100:.0f}%**")
 
 k1, k2, k3, k4, k5 = st.columns(5)
 k1.metric(f"收盤({lat_date[5:]})", f"{lat_close:,.0f}元", f"預估{pred_ret*100:+.1f}%")
 k2.metric(f"{horizon}日機率", f"{lat_prob*100:.1f}%", "低檔達標買進" if lat_buy else ("位階偏高觀望" if not lat_zone else "機率未達標"))
 k3.metric("AUC / 準確率", f"{auc:.2f} / {acc*100:.0f}%")
-k4.metric(f"勝率({len(trig)}次)", f"{(trig['net_ret']>0).mean()*100:.1f}%" if len(trig) else "0次", f"淨期望{trig['net_ret'].mean()*100:+.2f}%" if len(trig) else "無觸發")
+k4.metric(f"勝率({len(trig)}次)", f"{win_r*100:.1f}%" if len(trig) else "0次", f"賺賠比 {payoff:.2f}")
 k5.metric("策略總報酬", f"{s_ret*100:+.1f}%", f"買進持有{b_ret*100:+.1f}%")
 
-t1, t2, t3, t4, t5 = st.tabs(["1. 價格預測與訊號圖", "2. 資金與回撤回測", "3. 自選股批次預測", "4. 因子權重", "5. 報表與資料庫"])
+t1, t2, t3, t4, t5 = st.tabs(["1. AI預測與訊號圖", "2. 資金與回撤回測", "3. 自選股批次雷達", "4. AI診斷與因子", "5. 報表與資料庫"])
 
 with t1:
     pdf = test_df.tail(120)
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05, row_heights=[0.72, 0.28])
+    fig.add_trace(go.Candlestick(x=pdf.index, open=pdf["Open"], high=pdf["High"], low=pdf["Low"], close=pdf["Close"], name="K線"), row=1, col=1)
+    for col, nm, clr in [("ma5", "MA5", "#1f77b4"), ("ma20", "MA20", "#ff7f0e"), ("ma60", "MA60", "#2ca02c")]:
+        fig.add_trace(go.Scatter(x=pdf.index, y=pdf[col], name=nm, line=dict(color=clr, width=1.2)), row=1, col=1)
+    buys = pdf[pdf["signal"] == 1]
+    fig.add_trace(go.Scatter(x=buys.index, y=buys["Low"] * 0.985, mode="markers", name="策略買點", marker=dict(symbol="triangle-up", size=12, color="#00cc96")), row=1, col=1)
+    fig.add_hline(y=pred_price, line_dash="dot", line_color="#00cc96", annotation_text=f"AI預估{horizon}日後:{pred_price:,.0f}", row=1, col=1)
+    fig.add_trace(go.Scatter(x=pdf.index, y=pdf["prob_up"], name="看漲機率", line=dict(color="#ab63fa", width=2)), row=2, col=1)
+    fig.add_hline(y=threshold, line_dash="dash", line_color="red", row=2, col=1)
+    fig.update_layout(xaxis_rangeslider_visible=False, height=580)
+    st.plotly_chart(fig, use_container_width=True)
+
+with t2:
+    step_bt["dd"] = step_bt["strat_eq"] / step_bt["strat_eq"].cummax() - 1
+    eq_fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32])
+    eq_fig.add_trace(go.Scatter(x=step_bt.index, y=step_bt["strat_eq"], name="AI策略淨值", line=dict(color="#00cc96", width=2.5)), row=1, col=1)
+    eq_fig.add_trace(go.Scatter(x=step_bt.index, y=step_bt["bh_eq"], name="買進持有", line=dict(dash="dot")), row=1, col=1)
+    eq_fig.add_trace(go.Scatter(x=step_bt.index, y=step_bt["dd"] * 100, name="策略回撤(%)", fill="tozeroy", line=dict(color="#ef553b")), row=2, col=1)
+    eq_fig.update_layout(height=480)
+    st.plotly_chart(eq_fig, use_container_width=True)
+    if len(trig) > 0:
+        st.dataframe(trig.groupby("exit_reason").agg(次數=("net_ret", "count"), 勝率=("net_ret", lambda s: (s > 0).mean()), 平均淨報酬=("net_ret", "mean")).style.format({"勝率": "{:.1%}", "平均淨報酬": "{:+.2%}"}), use_container_width=True)
+
+with t3:
+    if st.button("啟動 AI 批次預測全部自選股", type="primary"):
+        rows = []
+        for code in [c.strip() for c in watchlist_raw.split(",") if c.strip()]:
+            df_s = load_ohlcv(f"{code}.TW", period)
+            if not df_s.empty and len(df_s) >= 150:
+                fdf, fcols = build_features(df_s, raw_m, horizon, min_goal, use_sl_tp, sl_pct, tp_pct)
+                lbl = fdf.dropna(subset=fcols + ["future_ret"])
+                _, mc, mr = run_ai_engines(lbl, fcols, model_type)
+                lt = fdf.dropna(subset=fcols).tail(1)
+                c_now = float(lt["Close"].tolist()[0])
+                p_now = float(mc.predict_proba(lt[fcols])[0, 1])
+                r_est = float(mr.predict(lt[fcols])[0])
+                z_now = bool(check_zone(lt, strategy_mode).tolist()[0])
+                rows.append({"代號": code, "現價": c_now, f"預估{horizon}日價": c_now * (1 + r_est), "預估漲跌": r_est, "上漲機率": p_now, "符合位階": "是" if z_now else "否", "AI建議": "低檔達標關注" if (p_now >= threshold and z_now) else "觀望"})
+        if rows:
+            st.dataframe(pd.DataFrame(rows).sort_values("上漲機率", ascending=False).style.format({"現價": "{:,.1f}", f"預估{horizon}日價": "{:,.1f}", "預估漲跌": "{:+.2%}", "上漲機率": "{:.1%}"}), use_container_width=True)
+
+with t4:
+    st.subheader("AI 量化分析師即時診斷報告")
+    alloc_amt = init_cap * kelly_f
+    shares_est = int(alloc_amt // lat_close)
+    bias_now = float(lat["bias_20"].tolist()[0]) * 100
+    diag = [
+        f"- **模型可信度體檢**：測試集 `AUC = {auc:.2f}`（{'具備統計區辨力，可作為輔助參考' if auc >= 0.52 else '偏弱，建議切換模型或調整持有天數'}）。",
+        f"- **目前位階與訊號**：最新收盤 `{lat_close:,.1f}` 元，月線乖離 `{bias_now:+.2f}%`，{'符合' if lat_zone else '不符合'}「{strategy_mode[:4]}」進場條件；AI 預估 {horizon} 日後目標價為 `{pred_price:,.1f}` 元（`{pred_ret*100:+.2f}%`）。",
+        f"- **半凱利資金配置建議**：依歷史勝率 `{win_r*100:.1f}%` 與賺賠比 `{payoff:.2f}` 計算，建議單筆投入總資金的 **`{kelly_f*100:.1f}%`**（約 **`{alloc_amt:,.0f}` 元**，可買約 **`{shares_est:,}` 股**），嚴格執行 `{lat_close*(1-sl_pct):,.0f}` 元停損。",
+    ]
+    st.markdown("\n".join(diag))
+    c_a, c_b = st.columns(2)
+    with c_a:
+        st.bar_chart(pd.DataFrame({"因子": features, "重要度": clf_model.feature_importances_}).sort_values("重要度", ascending=False).set_index("因子"))
+    with c_b:
+        lv = lat[features].T
+        lv.columns = ["最新數值"]
+        st.dataframe(lv.style.format("{:.4f}"), use_container_width=True)
+
+with t5:
+    cols = ["Close", "bias_20", "bb_b", "prob_up", "signal", "exit_reason", "net_ret"]
+    st.dataframe(test_df[cols].tail(25).style.format({"Close": "{:.1f}", "bias_20": "{:.2%}", "bb_b": "{:.2f}", "prob_up": "{:.1%}", "net_ret": "{:+.2%}"}), use_container_width=True)
+    d1, d2 = st.columns(2)
+    with d1:
+        st.download_button("下載 CSV 回測報表", test_df[cols].to_csv().encode("utf-8-sig"), f"{stock_id}_v6_backtest.csv", "text/csv")
+    with d2:
+        if st.button("寫入資料庫紀錄"):
+            conn = sqlite3.connect("tw_quant_history.db")
+            conn.execute("CREATE TABLE IF NOT EXISTS logs (time TEXT, stock TEXT, date TEXT, close REAL, pred_price REAL, prob REAL)")
+            conn.execute("INSERT INTO logs VALUES (?, ?, ?, ?, ?, ?)", (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), ticker, lat_date, lat_close, pred_price, lat_prob))
+            conn.commit()
+            conn.close()
+            st.success("已成功寫入預測紀錄！")

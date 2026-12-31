@@ -5,21 +5,21 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor, RandomForestClassifier
+from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor, RandomForestClassifier, VotingClassifier
 from sklearn.metrics import accuracy_score, roc_auc_score
 import streamlit as st
 import yfinance as yf
 from xgboost import XGBClassifier
 
-st.set_page_config(page_title="台股 AI 全景視覺化量化系統 V7", layout="wide")
-st.title("台股 AI 雙引擎預測與全景視覺化儀表板 V7")
-st.caption("四層技術共振圖、AI信心指針、多維雷達圖、報酬分佈與多股氣泡象限圖（僅供研究參考）")
+st.set_page_config(page_title="台股機構級 AI 集成預測系統 V8", layout="wide")
+st.title("台股機構級多模型 AI 集成預測與視覺化 V8")
+st.caption("三模型投票集成 AI、蒙地卡羅股價扇形模擬、主力資金流(CMF)與月度熱力圖（僅供研究參考）")
 
 with st.sidebar:
     st.header("1. 核心標的與 AI 策略")
     stock_id = st.text_input("台股代號（純數字）", value="2330").strip()
     strategy_mode = st.selectbox("進場位階濾網", ["逆勢低接（超跌反彈）", "AI 全市場判斷", "順勢突破（多頭動能）"])
-    model_type = st.selectbox("AI 分類模型", ["Random Forest", "XGBoost", "Gradient Boosting"])
+    model_type = st.selectbox("AI 決策引擎", ["三模型投票集成 (Ensemble)", "Random Forest", "XGBoost", "Gradient Boosting"])
     period = st.selectbox("歷史資料區間", ["2y", "3y", "5y"], index=1)
     st.header("2. 預測週期與門檻")
     horizon = st.slider("預測持有天數 (N)", 3, 20, 10)
@@ -46,7 +46,7 @@ def load_ohlcv(symbol: str, hist_period: str) -> pd.DataFrame:
 
 def build_features(price_df, mkt_df, days, goal, sl_tp, sl, tp):
     d = price_df.copy()
-    c, h, l = d["Close"], d["High"], d["Low"]
+    c, h, l, v = d["Close"], d["High"], d["Low"], d["Volume"]
     for k in (1, 3, 5, 10, 20):
         d[f"ret_{k}d"] = c.pct_change(k)
     d["vol_20d"] = d["ret_1d"].rolling(20).std()
@@ -62,13 +62,15 @@ def build_features(price_df, mkt_df, days, goal, sl_tp, sl, tp):
     bb_m, bb_s = c.rolling(20).mean(), c.rolling(20).std()
     d["bb_up"], d["bb_lo"] = bb_m + 2 * bb_s, bb_m - 2 * bb_s
     d["bb_b"] = (c - d["bb_lo"]) / (d["bb_up"] - d["bb_lo"]).replace(0, np.nan)
-    d["vol_ratio"] = d["Volume"] / d["Volume"].rolling(20).mean()
-    fcols = ["ret_1d", "ret_3d", "ret_5d", "ret_10d", "ret_20d", "vol_20d", "bias_5", "bias_20", "bias_60", "rsi_14", "macd_norm", "bb_b", "vol_ratio"]
+    d["vol_ratio"] = v / v.rolling(20).mean()
+    mf_mult = ((c - l) - (h - c)) / (h - l).replace(0, np.nan)
+    d["cmf_20"] = (mf_mult * v).rolling(20).sum() / v.rolling(20).sum().replace(0, np.nan)
+    fcols = list(("ret_1d", "ret_3d", "ret_5d", "ret_10d", "ret_20d", "vol_20d", "bias_5", "bias_20", "bias_60", "rsi_14", "macd_norm", "bb_b", "vol_ratio", "cmf_20"))
     if not mkt_df.empty:
-        d = d.join(mkt_df[["Close"]].rename(columns={"Close": "twii"}), how="left")
+        d = d.join(mkt_df[list(("Close",))].rename(columns={"Close": "twii"}), how="left")
         d["twii_ret5"] = d["twii"].ffill().pct_change(5)
         d["alpha_5d"] = d["ret_5d"] - d["twii_ret5"]
-        fcols.extend(["twii_ret5", "alpha_5d"])
+        fcols.extend(list(("twii_ret5", "alpha_5d")))
     ca, ha, la = c.tolist(), h.tolist(), l.tolist()
     rets, reasons = [np.nan] * len(d), [""] * len(d)
     for i in range(len(d) - days):
@@ -88,11 +90,16 @@ def build_features(price_df, mkt_df, days, goal, sl_tp, sl, tp):
     return d, fcols
 
 def get_clf(name: str):
+    rf = RandomForestClassifier(n_estimators=160, max_depth=4, min_samples_leaf=8, random_state=42)
+    xgb = XGBClassifier(n_estimators=110, max_depth=3, learning_rate=0.04, subsample=0.8, colsample_bytree=0.8, reg_lambda=3.0, random_state=42, eval_metric="logloss")
+    gb = GradientBoostingClassifier(n_estimators=110, max_depth=3, learning_rate=0.04, random_state=42)
+    if "Ensemble" in name:
+        return VotingClassifier(estimators=list((("rf", rf), ("xgb", xgb), ("gb", gb))), voting="soft")
     if name == "XGBoost":
-        return XGBClassifier(n_estimators=120, max_depth=3, learning_rate=0.04, subsample=0.8, colsample_bytree=0.8, reg_lambda=3.0, random_state=42, eval_metric="logloss")
+        return xgb
     if name == "Random Forest":
-        return RandomForestClassifier(n_estimators=180, max_depth=4, min_samples_leaf=8, random_state=42)
-    return GradientBoostingClassifier(n_estimators=120, max_depth=3, learning_rate=0.04, random_state=42)
+        return rf
+    return gb
 
 def check_zone(df_sub: pd.DataFrame, mode: str) -> pd.Series:
     if "逆勢低接" in mode:
@@ -118,7 +125,7 @@ def run_ai_engines(labeled_df: pd.DataFrame, fcols: list, m_name: str):
     reg.fit(labeled_df.iloc[-250:][fcols], labeled_df.iloc[-250:]["future_ret"])
     test_out = labeled_df.iloc[sp:].copy()
     test_out["prob_up"] = probs[sp:]
-    return test_out.dropna(subset=["prob_up"]), last_clf, reg
+    return test_out.dropna(subset=list(("prob_up",))), last_clf, reg
 
 ticker = f"{stock_id}.TW"
 raw_p = load_ohlcv(ticker, period)
@@ -131,7 +138,7 @@ if raw_p.empty or len(raw_p) < 150:
 
 raw_m = load_ohlcv("^TWII", period)
 feat_df, features = build_features(raw_p, raw_m, horizon, min_goal, use_sl_tp, sl_pct, tp_pct)
-labeled = feat_df.dropna(subset=features + ["future_ret"]).copy()
+labeled = feat_df.dropna(subset=features + list(("future_ret",))).copy()
 test_df, clf_model, reg_model = run_ai_engines(labeled, features, model_type)
 
 cost = (0.001425 * fee_disc * 2) + 0.003
@@ -144,21 +151,20 @@ auc = roc_auc_score(test_df["target"], test_df["prob_up"]) if test_df["target"].
 trig = test_df[test_df["signal"] == 1]
 
 lat = feat_df.dropna(subset=features).tail(1)
-lat_date = lat.index.strftime("%Y-%m-%d")[0]
-lat_close = float(lat["Close"].tolist()[0])
-lat_vol = float(lat["vol_20d"].tolist()[0]) * np.sqrt(horizon)
-lat_prob = float(clf_model.predict_proba(lat[features])[0, 1])
-pred_ret = float(reg_model.predict(lat[features])[0])
+lat_date = lat.index.strftime("%Y-%m-%d").item(0)
+lat_close = float(lat["Close"].iat[0])
+daily_vol = float(lat["vol_20d"].iat[0])
+lat_prob = float(clf_model.predict_proba(lat[features]).item(1))
+pred_ret = float(reg_model.predict(lat[features]).item(0))
 pred_price = lat_close * (1 + pred_ret)
-pred_high, pred_low = lat_close * (1 + pred_ret + lat_vol), lat_close * (1 + pred_ret - lat_vol)
-lat_zone = bool(check_zone(lat, strategy_mode).tolist()[0])
+lat_zone = bool(check_zone(lat, strategy_mode).iat[0])
 lat_buy = (lat_prob >= threshold) and lat_zone
 
 step_bt = test_df.iloc[::horizon].copy()
 step_bt["strat_eq"] = init_cap * (1 + step_bt["net_ret"]).cumprod()
 step_bt["bh_eq"] = init_cap * (1 + step_bt["future_ret"]).cumprod()
-s_ret = float(step_bt["strat_eq"].tolist()[-1]) / init_cap - 1
-b_ret = float(step_bt["bh_eq"].tolist()[-1]) / init_cap - 1
+s_ret = float(step_bt["strat_eq"].iat[-1]) / init_cap - 1
+b_ret = float(step_bt["bh_eq"].iat[-1]) / init_cap - 1
 
 win_r = float((trig["net_ret"] > 0).mean()) if len(trig) > 0 else 0.0
 avg_win = float(trig[trig["net_ret"] > 0]["net_ret"].mean()) if (trig["net_ret"] > 0).any() else tp_pct
@@ -166,16 +172,16 @@ avg_loss = abs(float(trig[trig["net_ret"] <= 0]["net_ret"].mean())) if (trig["ne
 payoff = avg_win / max(avg_loss, 0.005)
 kelly_f = max(0.0, min(0.5, (win_r - (1 - win_r) / payoff) * 0.5))
 
-st.info(f"**{ticker}** ｜ 預估 {horizon} 日目標價：**{pred_price:,.1f} 元**（區間 {pred_low:,.0f} ～ {pred_high:,.0f} 元）｜ 停損價：**{lat_close*(1-sl_pct):,.0f} 元** ｜ 建議單筆倉位：**{kelly_f*100:.0f}%**")
+st.info(f"**{ticker}** ｜ 預估 {horizon} 日目標價：**{pred_price:,.1f} 元**（{pred_ret*100:+.2f}%）｜ 停損價：**{lat_close*(1-sl_pct):,.0f} 元** ｜ 凱利建議倉位：**{kelly_f*100:.0f}%**")
 
 k1, k2, k3, k4, k5 = st.columns(5)
 k1.metric(f"收盤({lat_date[5:]})", f"{lat_close:,.0f}元", f"預估{pred_ret*100:+.1f}%")
-k2.metric(f"{horizon}日機率", f"{lat_prob*100:.1f}%", "低檔達標買進" if lat_buy else ("位階偏高觀望" if not lat_zone else "機率未達標"))
+k2.metric(f"{horizon}日機率", f"{lat_prob*100:.1f}%", "達標可關注" if lat_buy else ("位階不符觀望" if not lat_zone else "機率未達標"))
 k3.metric("AUC / 準確率", f"{auc:.2f} / {acc*100:.0f}%")
 k4.metric(f"勝率({len(trig)}次)", f"{win_r*100:.1f}%" if len(trig) else "0次", f"賺賠比 {payoff:.2f}")
 k5.metric("策略總報酬", f"{s_ret*100:+.1f}%", f"買進持有{b_ret*100:+.1f}%")
 
-t1, t2, t3, t4, t5 = st.tabs(["1. 四層全景預測圖", "2. 資金回撤與分佈", "3. 多股氣泡象限雷達", "4. AI指針與雷達圖", "5. 報表與資料庫"])
+t1, t2, t3, t4, t5 = st.tabs(["1. 四層圖＋未來扇形預測", "2. 資金曲線＋月度熱力圖", "3. 多股氣泡象限雷達", "4. 三模型投票＋雷達圖", "5. 報表與資料庫"])
 
 with t1:
     pdf = test_df.tail(120)
@@ -187,7 +193,6 @@ with t1:
         fig.add_trace(go.Scatter(x=pdf.index, y=pdf[col], name=nm, line=dict(color=clr, width=1.2)), row=1, col=1)
     buys = pdf[pdf["signal"] == 1]
     fig.add_trace(go.Scatter(x=buys.index, y=buys["Low"] * 0.985, mode="markers", name="策略買點", marker=dict(symbol="triangle-up", size=12, color="#00cc96")), row=1, col=1)
-    fig.add_hline(y=pred_price, line_dash="dot", line_color="#00cc96", annotation_text=f"AI預估:{pred_price:,.0f}", row=1, col=1)
     v_clrs = ["#ef5350" if c >= o else "#26a69a" for c, o in zip(pdf["Close"], pdf["Open"])]
     fig.add_trace(go.Bar(x=pdf.index, y=pdf["Volume"] / 1000.0, name="成交量(張)", marker_color=v_clrs), row=2, col=1)
     fig.add_trace(go.Scatter(x=pdf.index, y=pdf["rsi_14"], name="RSI(14)", line=dict(color="#ffa15a", width=1.5)), row=3, col=1)
@@ -195,8 +200,23 @@ with t1:
     fig.add_hline(y=30, line_dash="dot", line_color="green", row=3, col=1)
     fig.add_trace(go.Scatter(x=pdf.index, y=pdf["prob_up"], name="看漲機率", fill="tozeroy", fillcolor="rgba(171,99,250,0.15)", line=dict(color="#ab63fa", width=2)), row=4, col=1)
     fig.add_hline(y=threshold, line_dash="dash", line_color="red", row=4, col=1)
-    fig.update_layout(xaxis_rangeslider_visible=False, height=820, hovermode="x unified")
+    fig.update_layout(xaxis_rangeslider_visible=False, height=780, hovermode="x unified")
     st.plotly_chart(fig, use_container_width=True)
+
+    # 蒙地卡羅 1000 次未來股價扇形模擬圖
+    rng = np.random.default_rng(42)
+    drift = pred_ret / horizon
+    shocks = rng.normal(drift, daily_vol, size=(1000, horizon))
+    paths = lat_close * np.cumprod(1 + shocks, axis=1)
+    paths = np.column_stack(list((np.full(1000, lat_close), paths)))
+    f_days = list((f"D+{i}" for i in range(horizon + 1)))
+    p90, p50, p10 = np.percentile(paths, 90, axis=0), np.percentile(paths, 50, axis=0), np.percentile(paths, 10, axis=0)
+    mc_fig = go.Figure()
+    mc_fig.add_trace(go.Scatter(x=f_days, y=p90, name="90% 樂觀上緣", line=dict(color="rgba(0,204,150,0.4)", dash="dot")))
+    mc_fig.add_trace(go.Scatter(x=f_days, y=p10, name="10% 悲觀下緣", fill="tonexty", fillcolor="rgba(0,204,150,0.15)", line=dict(color="rgba(239,85,59,0.4)", dash="dot")))
+    mc_fig.add_trace(go.Scatter(x=f_days, y=p50, name="AI 預估中位數路徑", line=dict(color="#00cc96", width=3)))
+    mc_fig.update_layout(title=f"蒙地卡羅 1,000 次模擬：未來 {horizon} 個交易日股價機率扇形圖", height=320)
+    st.plotly_chart(mc_fig, use_container_width=True)
 
 with t2:
     step_bt["dd"] = step_bt["strat_eq"] / step_bt["strat_eq"].cummax() - 1
@@ -204,12 +224,22 @@ with t2:
     eq_fig.add_trace(go.Scatter(x=step_bt.index, y=step_bt["strat_eq"], name="AI策略淨值", line=dict(color="#00cc96", width=2.5)), row=1, col=1)
     eq_fig.add_trace(go.Scatter(x=step_bt.index, y=step_bt["bh_eq"], name="買進持有", line=dict(dash="dot", color="#ffa15a")), row=1, col=1)
     eq_fig.add_trace(go.Scatter(x=step_bt.index, y=step_bt["dd"] * 100, name="回撤(%)", fill="tozeroy", line=dict(color="#ef553b")), row=2, col=1)
-    eq_fig.update_layout(height=460)
+    eq_fig.update_layout(height=440)
     st.plotly_chart(eq_fig, use_container_width=True)
+
+    # 月度報酬熱力圖
+    m_df = step_bt.copy()
+    m_df["Year"] = m_df.index.year.astype(str)
+    m_df["Month"] = m_df.index.month
+    m_piv = m_df.pivot_table(index="Year", columns="Month", values="net_ret", aggfunc="sum").fillna(0) * 100
+    hm_fig = px.imshow(m_piv, text_auto=".1f", color_continuous_scale="RdYlGn", color_continuous_midpoint=0, title="策略月度累計淨報酬熱力圖 (%)", labels=dict(x="月份", y="年份", color="報酬(%)"))
+    hm_fig.update_layout(height=260)
+    st.plotly_chart(hm_fig, use_container_width=True)
+
     if len(trig) > 0:
         b1, b2 = st.columns(2)
         with b1:
-            hist_fig = px.histogram(trig, x=trig["net_ret"] * 100, nbins=15, title="單筆交易淨報酬分佈 (%)", labels={"x": "單筆報酬 (%)", "count": "次數"}, color_discrete_sequence=list(("#636efa",)))
+            hist_fig = px.histogram(trig, x=trig["net_ret"] * 100, nbins=15, title="單筆交易淨報酬分佈 (%)", color_discrete_sequence=list(("#636efa",)))
             hist_fig.add_vline(x=0, line_dash="dash", line_color="red")
             st.plotly_chart(hist_fig, use_container_width=True)
         with b2:
@@ -232,7 +262,7 @@ with t3:
                 p_now = float(mc.predict_proba(lt[fcols]).item(1))
                 r_est = float(mr.predict(lt[fcols]).item(0))
                 z_now = bool(check_zone(lt, strategy_mode).iat[0])
-                rows.append({"代號": code, "現價": c_now, f"預估{horizon}日價": c_now * (1 + r_est), "預估漲跌(%)": r_est * 100, "上漲機率(%)": p_now * 100, "符合位階": "是" if z_now else "否", "AI建議": "低檔達標關注" if (p_now >= threshold and z_now) else "觀望"})
+                rows.append({"代號": code, "現價": c_now, f"預估{horizon}日價": c_now * (1 + r_est), "預估漲跌(%)": r_est * 100, "上漲機率(%)": p_now * 100, "符合位階": "是" if z_now else "否", "AI建議": "達標關注" if (p_now >= threshold and z_now) else "觀望"})
         if rows:
             rdf = pd.DataFrame(rows).sort_values("上漲機率(%)", ascending=False)
             bub_fig = px.scatter(rdf, x="上漲機率(%)", y="預估漲跌(%)", size="現價", color="AI建議", text="代號", title="自選股 AI 機會象限圖（右上角為高機率＋高潛在報酬）", size_max=40)
@@ -252,26 +282,35 @@ with t4:
     with g2:
         rsi_v = float(lat["rsi_14"].iat[0])
         bbb_v = max(0.0, min(100.0, float(lat["bb_b"].iat[0]) * 100))
-        vol_v = max(0.0, min(100.0, float(lat["vol_ratio"].iat[0]) * 50))
+        cmf_v = max(0.0, min(100.0, 50 + float(lat["cmf_20"].iat[0]) * 150))
         alp_v = max(0.0, min(100.0, 50 + (float(lat["alpha_5d"].iat[0]) if "alpha_5d" in lat.columns else 0.0) * 500))
         mom_v = max(0.0, min(100.0, 50 + float(lat["ret_5d"].iat[0]) * 500))
-        radar = go.Figure(go.Scatterpolar(r=list((rsi_v, bbb_v, vol_v, alp_v, mom_v, rsi_v)), theta=list(("RSI強弱", "布林位階", "量能熱度", "抗跌Alpha", "短線動能", "RSI強弱")), fill="toself", line_color="#00cc96"))
-        radar.update_layout(polar=dict(radialaxis=dict(visible=True, range=list((0, 100)))), title="個股五維技術雷達圖", height=340)
+        radar = go.Figure(go.Scatterpolar(r=list((rsi_v, bbb_v, cmf_v, alp_v, mom_v, rsi_v)), theta=list(("RSI強弱", "布林位階", "主力資金流", "抗跌Alpha", "短線動能", "RSI強弱")), fill="toself", line_color="#00cc96"))
+        radar.update_layout(polar=dict(radialaxis=dict(visible=True, range=list((0, 100)))), title="個股五維技術與資金流雷達圖", height=340)
         st.plotly_chart(radar, use_container_width=True)
+
+    # 三模型投票明細對比
+    tr_last = labeled.iloc[-250:]
+    vote_rows = list()
+    for m_nm in ("Random Forest", "XGBoost", "Gradient Boosting"):
+        m_tmp = get_clf(m_nm)
+        m_tmp.fit(tr_last[features], tr_last["target"])
+        vote_rows.append({"模型名稱": m_nm, "看漲機率(%)": float(m_tmp.predict_proba(lat[features]).item(1)) * 100})
+    v_fig = px.bar(pd.DataFrame(vote_rows), x="模型名稱", y="看漲機率(%)", color="模型名稱", text_auto=".1f", title="三大 AI 模型今日看漲投票對比")
+    v_fig.add_hline(y=threshold * 100, line_dash="dash", line_color="red")
+    v_fig.update_layout(height=300, showlegend=False)
+    st.plotly_chart(v_fig, use_container_width=True)
+
     alloc_amt = init_cap * kelly_f
     shares_est = int(alloc_amt // lat_close)
-    bias_now = float(lat["bias_20"].iat[0]) * 100
-    st.info(f"**AI 診斷摘要**：AUC `{auc:.2f}` ｜ 月線乖離 `{bias_now:+.2f}%` ｜ 建議半凱利投入 **`{kelly_f*100:.1f}%`**（約 **`{alloc_amt:,.0f}` 元 / `{shares_est:,}` 股**），停損 `{lat_close*(1-sl_pct):,.0f}` 元。")
-    imp_df = pd.DataFrame({"因子": features, "重要度": clf_model.feature_importances_}).sort_values("重要度", ascending=True)
-    imp_fig = px.bar(imp_df, x="重要度", y="因子", orientation="h", color="重要度", color_continuous_scale="Viridis", title="AI 模型特徵權重排行")
-    st.plotly_chart(imp_fig, use_container_width=True)
+    st.info(f"**AI 診斷摘要**：AUC `{auc:.2f}` ｜ 主力資金流 CMF `{float(lat['cmf_20'].iat[0]):+.3f}` ｜ 建議半凱利投入 **`{kelly_f*100:.1f}%`**（約 **`{alloc_amt:,.0f}` 元 / `{shares_est:,}` 股**），停損 `{lat_close*(1-sl_pct):,.0f}` 元。")
 
 with t5:
-    cols = list(("Close", "bias_20", "bb_b", "prob_up", "signal", "exit_reason", "net_ret"))
-    st.dataframe(test_df[cols].tail(25).style.format({"Close": "{:.1f}", "bias_20": "{:.2%}", "bb_b": "{:.2f}", "prob_up": "{:.1%}", "net_ret": "{:+.2%}"}), use_container_width=True)
+    cols = list(("Close", "bias_20", "cmf_20", "prob_up", "signal", "exit_reason", "net_ret"))
+    st.dataframe(test_df[cols].tail(25).style.format({"Close": "{:.1f}", "bias_20": "{:.2%}", "cmf_20": "{:+.3f}", "prob_up": "{:.1%}", "net_ret": "{:+.2%}"}), use_container_width=True)
     d1, d2 = st.columns(2)
     with d1:
-        st.download_button("下載 CSV 回測報表", test_df[cols].to_csv().encode("utf-8-sig"), f"{stock_id}_v7_backtest.csv", "text/csv")
+        st.download_button("下載 CSV 回測報表", test_df[cols].to_csv().encode("utf-8-sig"), f"{stock_id}_v8_backtest.csv", "text/csv")
     with d2:
         if st.button("寫入資料庫紀錄"):
             conn = sqlite3.connect("tw_quant_history.db")

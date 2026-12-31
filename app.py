@@ -181,7 +181,7 @@ k3.metric("AUC / 準確率", f"{auc:.2f} / {acc*100:.0f}%")
 k4.metric(f"勝率({len(trig)}次)", f"{win_r*100:.1f}%" if len(trig) else "0次", f"賺賠比 {payoff:.2f}")
 k5.metric("策略總報酬", f"{s_ret*100:+.1f}%", f"買進持有{b_ret*100:+.1f}%")
 
-t1, t2, t3, t4, t5 = st.tabs(["1. 四層圖＋未來扇形預測", "2. 資金曲線＋月度熱力圖", "3. 多股氣泡象限雷達", "4. 三模型投票＋雷達圖", "5. 報表與資料庫"])
+t1, t2, t3, t4, t5, t6 = st.tabs(["1. 四層圖＋未來扇形", "2. 資金與月度熱力圖", "3. 多股氣泡雷達", "4. 三模型投票＋雷達", "5. 報表與資料庫", "6. AI自動尋優與壓力測試"])
 
 with t1:
     pdf = test_df.tail(120)
@@ -319,4 +319,44 @@ with t5:
             conn.commit()
             conn.close()
             st.success("已成功寫入預測紀錄！")
+
+with t6:
+    st.subheader("1. 黑天鵝風險值 (VaR) 與極端壓力測試")
+    ret_series = feat_df["ret_1d"].dropna()
+    var_95 = float(np.percentile(ret_series, 5))
+    var_99 = float(np.percentile(ret_series, 1))
+    worst_period = float(feat_df["Close"].pct_change(horizon).min())
+    v1, v2, v3 = st.columns(3)
+    v1.metric("95% 單日風險值 (VaR)", f"{var_95*100:.2f}%", f"約 {init_cap*kelly_f*var_95:,.0f} 元")
+    v2.metric("99% 極端單日風險", f"{var_99*100:.2f}%", f"約 {init_cap*kelly_f*var_99:,.0f} 元")
+    v3.metric(f"歷史最慘 {horizon} 日暴跌", f"{worst_period*100:.2f}%", "未設停損最大虧損")
+
+    st.divider()
+    st.subheader("2. AI 黃金參數自動尋優機器人（Auto-Optimizer）")
+    st.caption("自動回測多種「持有天數 × 停損點 × 機率門檻」組合，找出扣完稅費後最適合本檔股票的參數。")
+    if st.button("啟動 AI 網格尋優搜尋最佳參數", type="primary"):
+        opt_rows = list()
+        prog_bar = st.progress(0)
+        grid = list(((d_t, s_t, p_t) for d_t in (5, 10, 15) for s_t in (0.05, 0.08, 0.10) for p_t in (0.50, 0.55, 0.60)))
+        for idx, (d_try, sl_try, th_try) in enumerate(grid):
+            fdf_o, fcols_o = build_features(raw_p, raw_m, d_try, min_goal, True, sl_try, sl_try * 2)
+            lbl_o = fdf_o.dropna(subset=fcols_o + list(("future_ret",)))
+            t_o, _, _ = run_ai_engines(lbl_o, fcols_o, "Random Forest")
+            z_o = check_zone(t_o, strategy_mode)
+            sig_o = ((t_o["prob_up"] >= th_try) & z_o).astype(int)
+            nret_o = np.where(sig_o == 1, t_o["future_ret"] - cost, 0.0)
+            tr_o = nret_o[sig_o == 1]
+            if len(tr_o) >= 3:
+                sb_o = t_o.iloc[::d_try].copy()
+                sb_o["nr"] = np.where(sig_o.iloc[::d_try] == 1, sb_o["future_ret"] - cost, 0.0)
+                tot_r = float((1 + sb_o["nr"]).cumprod().iat[-1]) - 1
+                opt_rows.append({"持有天數": d_try, "停損(%)": sl_try * 100, "停利(%)": sl_try * 200, "機率門檻": th_try, "交易次數": len(tr_o), "扣稅費勝率(%)": float((tr_o > 0).mean()) * 100, "測試期總報酬(%)": tot_r * 100})
+            prog_bar.progress((idx + 1) / len(grid))
+        if opt_rows:
+            opt_df = pd.DataFrame(opt_rows).sort_values("測試期總報酬(%)", ascending=False)
+            st.success(f"尋優完成！最佳組合：持有 **{int(opt_df['持有天數'].iat[0])} 天**、停損 **{opt_df['停損(%)'].iat[0]:.0f}%**、門檻 **{opt_df['機率門檻'].iat[0]:.2f}**（總報酬 **{opt_df['測試期總報酬(%)'].iat[0]:+.1f}%**）")
+            st.dataframe(opt_df.head(10).style.format({"停損(%)": "{:.1f}%", "停利(%)": "{:.1f}%", "機率門檻": "{:.2f}", "扣稅費勝率(%)": "{:.1f}%", "測試期總報酬(%)": "{:+.2f}%"}), use_container_width=True)
+        else:
+            st.warning("目前位階濾網下交易次數過少，建議將左側策略切換為「AI 全市場判斷」後再執行尋優。")
+
 

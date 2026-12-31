@@ -181,7 +181,7 @@ k3.metric("AUC / 準確率", f"{auc:.2f} / {acc*100:.0f}%")
 k4.metric(f"勝率({len(trig)}次)", f"{win_r*100:.1f}%" if len(trig) else "0次", f"賺賠比 {payoff:.2f}")
 k5.metric("策略總報酬", f"{s_ret*100:+.1f}%", f"買進持有{b_ret*100:+.1f}%")
 
-t1, t2, t3, t4, t5, t6 = st.tabs(["1. 四層圖＋未來扇形", "2. 資金與月度熱力圖", "3. 多股氣泡雷達", "4. 三模型投票＋雷達", "5. 報表與資料庫", "6. AI自動尋優與壓力測試"])
+t1, t2, t3, t4, t5, t6, t7 = st.tabs(["1. 四層圖＋扇形", "2. 資金與熱力圖", "3. 多股氣泡雷達", "4. 三模型＋雷達", "5. 報表與資料庫", "6. 自動尋優＋VaR", "7. 全球機構武器庫"])
 
 with t1:
     pdf = test_df.tail(120)
@@ -358,5 +358,78 @@ with t6:
             st.dataframe(opt_df.head(10).style.format({"停損(%)": "{:.1f}%", "停利(%)": "{:.1f}%", "機率門檻": "{:.2f}", "扣稅費勝率(%)": "{:.1f}%", "測試期總報酬(%)": "{:+.2f}%"}), use_container_width=True)
         else:
             st.warning("目前位階濾網下交易次數過少，建議將左側策略切換為「AI 全市場判斷」後再執行尋優。")
+
+with t7:
+    st.subheader("1. 市場體制識別 (Market Regime) 與隔夜/日內效應拆解")
+    df_reg = feat_df.dropna(subset=list(("ret_1d", "vol_20d", "ma20", "ma60"))).copy()
+    cond_bull = (df_reg["Close"] > df_reg["ma20"]) & (df_reg["ma20"] > df_reg["ma60"])
+    cond_bear = (df_reg["Close"] < df_reg["ma20"]) & (df_reg["vol_20d"] > df_reg["vol_20d"].median())
+    df_reg["Regime"] = np.where(cond_bull, "多頭趨勢期", np.where(cond_bear, "高波空頭期", "箱型震盪期"))
+    cur_regime = str(df_reg["Regime"].iat[-1])
+
+    # 計算隔夜報酬(昨收->今開) vs 日內報酬(今開->今收)
+    df_reg["overnight_ret"] = df_reg["Open"] / df_reg["Close"].shift(1) - 1
+    df_reg["intraday_ret"] = df_reg["Close"] / df_reg["Open"] - 1
+    cum_on = float((1 + df_reg["overnight_ret"].fillna(0)).cumprod().iat[-1]) - 1
+    cum_id = float((1 + df_reg["intraday_ret"].fillna(0)).cumprod().iat[-1]) - 1
+
+    r1, r2, r3 = st.columns(3)
+    r1.metric("當前 AI 判定市場體制", cur_regime, "建議順勢/低接" if "空頭" not in cur_regime else "建議縮小倉位")
+    r2.metric("累計「隔夜跳空」報酬", f"{cum_on*100:+.1f}%", "尾盤買、隔日開盤賣")
+    r3.metric("累計「日內當沖」報酬", f"{cum_id*100:+.1f}%", "早盤開盤買、尾盤賣")
+
+    reg_summary = df_reg.groupby("Regime").agg(
+        天數=("ret_1d", "count"),
+        平均日報酬=("ret_1d", lambda s: s.mean() * 100),
+        年化波動率=("ret_1d", lambda s: s.std() * np.sqrt(252) * 100),
+        隔夜平均報酬=("overnight_ret", lambda s: s.mean() * 100),
+    )
+    st.dataframe(reg_summary.style.format({"平均日報酬": "{:+.3f}%", "年化波動率": "{:.1f}%", "隔夜平均報酬": "{:+.3f}%"}), use_container_width=True)
+
+    st.divider()
+    st.subheader("2. 海龜法則：ATR 動態移動停利線 (Trailing Stop)")
+    tr_s = pd.concat([(feat_df["High"] - feat_df["Low"]), (feat_df["High"] - feat_df["Close"].shift(1)).abs(), (feat_df["Low"] - feat_df["Close"].shift(1)).abs()], axis=1).max(axis=1)
+    feat_df["atr_14"] = tr_s.rolling(14).mean()
+    trail_df = feat_df.tail(90).copy()
+    trail_df["atr_stop"] = trail_df["High"].rolling(10).max() - 2.0 * trail_df["atr_14"]
+    cur_trail_stop = float(trail_df["atr_stop"].iat[-1])
+    st.info(f"**海龜動態防守線**：目前以近 10 日高點減去 2 倍 ATR(14) 計算，動態移動停利/停損防守價為 **{cur_trail_stop:,.1f} 元**（收盤跌破此線即獲利了結）。")
+    tr_fig = go.Figure()
+    tr_fig.add_trace(go.Scatter(x=trail_df.index, y=trail_df["Close"], name="收盤價", line=dict(color="#1f77b4", width=2)))
+    tr_fig.add_trace(go.Scatter(x=trail_df.index, y=trail_df["atr_stop"], name="ATR 動態移動防守線", line=dict(color="#ef553b", dash="dash", width=2)))
+    tr_fig.update_layout(height=320, title="近 90 日收盤價 vs. 海龜 ATR 動態移動停利線")
+    st.plotly_chart(tr_fig, use_container_width=True)
+
+    st.divider()
+    st.subheader("3. 馬可維茲投資組合效率前緣優化器 (Efficient Frontier)")
+    st.caption("針對左側自選股清單執行 2,000 次蒙地卡羅權重模擬，找出「夏普值最高（CP值最佳）」的黃金資金分配比例。")
+    if st.button("計算自選股最佳資產配置比例", type="primary"):
+        p_dict = dict()
+        for code in [c.strip() for c in watchlist_raw.split(",") if c.strip()]:
+            df_tmp = load_ohlcv(f"{code}.TW", "2y")
+            if not df_tmp.empty and len(df_tmp) > 100:
+                p_dict[code] = df_tmp["Close"]
+        if len(p_dict) >= 2:
+            ret_mat = pd.DataFrame(p_dict).dropna().pct_change().dropna()
+            mean_rets = ret_mat.mean() * 252
+            cov_mat = ret_mat.cov() * 252
+            n_assets = len(ret_mat.columns)
+            rng_ef = np.random.default_rng(42)
+            w_all = rng_ef.dirichlet(np.ones(n_assets), size=2000)
+            p_rets = w_all @ mean_rets.to_numpy()
+            p_vols = np.sqrt(np.einsum("ij,jk,ik->i", w_all, cov_mat.to_numpy(), w_all))
+            p_sharpe = p_rets / np.maximum(p_vols, 1e-6)
+            best_idx = int(np.argmax(p_sharpe))
+
+            ef_df = pd.DataFrame({"年化波動率(%)": p_vols * 100, "年化報酬率(%)": p_rets * 100, "夏普值": p_sharpe})
+            ef_fig = px.scatter(ef_df, x="年化波動率(%)", y="年化報酬率(%)", color="夏普值", color_continuous_scale="Plasma", title="2,000 種投資組合效率前緣分佈圖（紅星為夏普值最高最佳配置）")
+            ef_fig.add_trace(go.Scatter(x=list((p_vols[best_idx] * 100,)), y=list((p_rets[best_idx] * 100,)), mode="markers", name="最佳夏普組合", marker=dict(symbol="star", size=18, color="#00cc96", line=dict(width=2, color="black"))))
+            st.plotly_chart(ef_fig, use_container_width=True)
+
+            alloc_df = pd.DataFrame({"股票代號": ret_mat.columns, "最佳建議權重(%)": w_all[best_idx] * 100, "建議投入金額(元)": w_all[best_idx] * init_cap}).sort_values("最佳建議權重(%)", ascending=False)
+            st.dataframe(alloc_df.style.format({"最佳建議權重(%)": "{:.1f}%", "建議投入金額(元)": "{:,.0f}"}), use_container_width=True)
+        else:
+            st.warning("請在左側自選股清單至少輸入 2 檔有效台股代號。")
+
 
 

@@ -151,7 +151,7 @@ auc = roc_auc_score(test_df["target"], test_df["prob_up"]) if test_df["target"].
 trig = test_df[test_df["signal"] == 1]
 
 lat = feat_df.dropna(subset=features).tail(1)
-lat_date = lat.index.strftime("%Y-%m-%d").item(0)
+lat_date = lat.index.strftime("%Y-%m-%d").tolist()[0]
 lat_close = float(lat["Close"].iat[0])
 daily_vol = float(lat["vol_20d"].iat[0])
 lat_prob = float(clf_model.predict_proba(lat[features]).item(1))

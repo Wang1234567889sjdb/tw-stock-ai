@@ -189,7 +189,7 @@ k3.metric("AUC / 準確率", f"{auc:.2f} / {acc*100:.0f}%")
 k4.metric(f"勝率({len(trig)}次)", f"{win_r*100:.1f}%" if len(trig) else "0次", f"賺賠比 {payoff:.2f}")
 k5.metric("策略總報酬", f"{s_ret*100:+.1f}%", f"買進持有{b_ret*100:+.1f}%")
 
-t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11 = st.tabs(["1. 四層圖＋扇形", "2. 資金與熱力圖", "3. 多股氣泡雷達", "4. 三模型＋雷達", "5. 報表與資料庫", "6. 自動尋優＋VaR", "7. 全球機構武器庫", "8. 未來走勢與AI建議", "9. 傳統看盤全指標", "10. 盤中即時走勢", "11. 統計學未來走勢圖"])
+t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12 = st.tabs(["1. 四層圖＋扇形", "2. 資金與熱力圖", "3. 多股氣泡雷達", "4. 三模型＋雷達", "5. 報表與資料庫", "6. 自動尋優＋VaR", "7. 全球機構武器庫", "8. 未來走勢與AI建議", "9. 傳統看盤全指標", "10. 盤中即時走勢", "11. 統計學未來走勢圖", "12. 主力籌碼VPVR與結構圖"])
 
 
 with t1:
@@ -693,24 +693,21 @@ with t10:
         st.warning(f"分時行情載入異常：{e}")
 
 with t11:
-    st.subheader(f"{ticker} 多重統計學模型未來 {horizon} 日走勢預測圖")
+    st.subheader(f"{ticker} 多重統計學模型未來 {horizon} 期走勢預測圖")
     st.caption("結合計量經濟學 5 大統計模型（GBM隨機過程、Holt指數平滑、AR自回歸、均值回歸、多項式趨勢），無縫銜接歷史走勢。")
 
-    # 1. 金融統計學五大核心檢定指標
     r_clean = feat_df["ret_1d"].dropna().tail(252)
     ann_ret = float(r_clean.mean() * 252)
     ann_vol = float(r_clean.std() * np.sqrt(252))
     sharpe_r = ann_ret / max(ann_vol, 1e-6)
     downside_vol = float(r_clean[r_clean < 0].std() * np.sqrt(252))
     sortino_r = ann_ret / max(downside_vol, 1e-6)
-    skew_v = float(r_clean.skew())
-    kurt_v = float(r_clean.kurt())
+    skew_v, kurt_v = float(r_clean.skew()), float(r_clean.kurt())
 
-    # 計算赫斯特指數 (Hurst Exponent) 判斷趨勢性 vs 均值回歸性
     lags = range(2, 20)
     close_arr = feat_df["Close"].dropna().tail(252).to_numpy()
     tau = list((np.std(np.subtract(close_arr[lag:], close_arr[:-lag])) for lag in lags))
-    hurst_h = float(np.polyfit(np.log(list(lags)), np.log(tau), 1)[0])
+    hurst_h = float(np.polyfit(np.log(list(lags)), np.log(tau), 1).item(0))
     hurst_desc = "趨勢延續型 (H>0.5)" if hurst_h > 0.52 else ("震盪回歸型 (H<0.5)" if hurst_h < 0.48 else "隨機漫步 (H≈0.5)")
 
     st.info(f"**統計學體檢結論**：赫斯特指數 **H = {hurst_h:.2f}（{hurst_desc}）** ｜ 若為趨勢型建議優先參考 **Holt平滑 / GBM**；若為回歸型建議優先參考 **OU均值回歸模型**。")
@@ -722,64 +719,46 @@ with t11:
     s4.metric("偏態 / 峰態", f"{skew_v:+.2f} / {kurt_v:.1f}", "肥尾風險指標")
     s5.metric("赫斯特指數 (H)", f"{hurst_h:.2f}", hurst_desc[:5])
 
-    # 2. 計算未來 N 個交易日日期軸
     last_dt = feat_df.index[-1]
     future_dates = pd.bdate_range(start=last_dt + pd.Timedelta(days=1), periods=horizon)
     steps = np.arange(1, horizon + 1)
 
-    # 模型 A：幾何布朗運動 (GBM) 期望路徑與 95% 信賴區間
-    mu_d = float(np.log(feat_df["Close"] / feat_df["Close"].shift(1)).dropna().tail(120).mean())
-    sig_d = float(np.log(feat_df["Close"] / feat_df["Close"].shift(1)).dropna().tail(120).std())
+    log_ret = np.log(feat_df["Close"] / feat_df["Close"].shift(1)).dropna().tail(120)
+    mu_d, sig_d = float(log_ret.mean()), float(log_ret.std())
     gbm_mid = lat_close * np.exp((mu_d - 0.5 * sig_d**2) * steps)
     gbm_up95 = lat_close * np.exp((mu_d - 0.5 * sig_d**2) * steps + 1.96 * sig_d * np.sqrt(steps))
     gbm_lo95 = lat_close * np.exp((mu_d - 0.5 * sig_d**2) * steps - 1.96 * sig_d * np.sqrt(steps))
 
-    # 模型 B：Holt 雙重指數平滑法 (Double Exponential Smoothing)
     y_hist = feat_df["Close"].dropna().tail(60).to_numpy()
-    alpha_h, beta_h = 0.35, 0.15
-    level_h, trend_h = y_hist[0], y_hist[1] - y_hist[0]
+    level_h, trend_h = float(y_hist.item(0)), float(y_hist.item(1) - y_hist.item(0))
     for val in y_hist[1:]:
         last_level = level_h
-        level_h = alpha_h * val + (1 - alpha_h) * (level_h + trend_h)
-        trend_h = beta_h * (level_h - last_level) + (1 - beta_h) * trend_h
+        level_h = 0.35 * float(val) + 0.65 * (level_h + trend_h)
+        trend_h = 0.15 * (level_h - last_level) + 0.85 * trend_h
     holt_pred = level_h + trend_h * steps
 
-    # 模型 C：AR(5) 自回歸時間序列滾動預測
     r_hist = feat_df["ret_1d"].dropna().tail(120).to_numpy()
     X_ar = np.column_stack(list((r_hist[4 - k : len(r_hist) - 1 - k] for k in range(5))))
-    y_ar = r_hist[5:]
-    w_ar, _, _, _ = np.linalg.lstsq(np.column_stack(list((np.ones(len(X_ar)), X_ar))), y_ar, rcond=None)
-    buf_r = list(r_hist[-5:][::-1])
-    ar_prices = list()
-    cur_ar_p = lat_close
+    w_ar, _, _, _ = np.linalg.lstsq(np.column_stack(list((np.ones(len(X_ar)), X_ar))), r_hist[5:], rcond=None)
+    buf_r, ar_prices, cur_ar_p = list(r_hist[-5:][::-1]), list(), lat_close
     for _ in range(horizon):
-        next_r = float(w_ar[0] + np.dot(w_ar[1:], buf_r[:5]))
+        next_r = float(w_ar.item(0) + np.dot(w_ar[1:], buf_r[:5]))
         cur_ar_p = cur_ar_p * (1 + next_r)
         ar_prices.append(cur_ar_p)
         buf_r.insert(0, next_r)
     ar_pred = np.array(ar_prices)
 
-    # 模型 D：Ornstein-Uhlenbeck (OU) 均值回歸模型（向 60 日季線靠攏）
     ma60_target = float(feat_df["ma60"].dropna().iat[-1])
-    theta_ou = 0.08
-    ou_pred = ma60_target + (lat_close - ma60_target) * np.exp(-theta_ou * steps)
+    ou_pred = ma60_target + (lat_close - ma60_target) * np.exp(-0.08 * steps)
 
-    # 模型 E：二次多項式趨勢擬合 (Polynomial Regression)
     y_poly = feat_df["Close"].dropna().tail(40).to_numpy()
-    x_poly = np.arange(len(y_poly))
-    poly_coef = np.polyfit(x_poly, y_poly, deg=2)
-    poly_raw = np.polyval(poly_coef, np.arange(len(y_poly), len(y_poly) + horizon))
-    poly_pred = poly_raw + (lat_close - poly_raw[0])
-
-    # 五大統計模型平均共識線
+    poly_raw = np.polyval(np.polyfit(np.arange(len(y_poly)), y_poly, deg=2), np.arange(len(y_poly), len(y_poly) + horizon))
+    poly_pred = poly_raw + (lat_close - float(poly_raw.item(0)))
     consensus_pred = (gbm_mid + holt_pred + ar_pred + ou_pred + poly_pred) / 5.0
 
-    # 3. 繪製「過去 60 天實際走勢 ＋ 未來 N 天 5 大統計模型預測線」無縫銜接圖
     hist_60 = feat_df.tail(60)
     st_fig = go.Figure()
     st_fig.add_trace(go.Candlestick(x=hist_60.index, open=hist_60["Open"], high=hist_60["High"], low=hist_60["Low"], close=hist_60["Close"], increasing_line_color="#ef5350", decreasing_line_color="#26a69a", name="歷史實際K線"))
-
-    # 銜接點（從最後一天收盤連出）
     x_conn = [last_dt] + list(future_dates)
     st_fig.add_trace(go.Scatter(x=x_conn, y=[lat_close] + list(gbm_up95), name="95% 統計信賴上緣", line=dict(color="rgba(0,204,150,0.3)", dash="dot")))
     st_fig.add_trace(go.Scatter(x=x_conn, y=[lat_close] + list(gbm_lo95), name="95% 統計信賴下緣", fill="tonexty", fillcolor="rgba(0,204,150,0.12)", line=dict(color="rgba(239,85,59,0.3)", dash="dot")))
@@ -788,13 +767,11 @@ with t11:
     st_fig.add_trace(go.Scatter(x=x_conn, y=[lat_close] + list(ar_pred), name="AR(5) 自回歸模型", line=dict(color="#ab63fa", width=1.8, dash="dash")))
     st_fig.add_trace(go.Scatter(x=x_conn, y=[lat_close] + list(ou_pred), name="OU 均值回歸(向季線)", line=dict(color="#2ca02c", width=1.8, dash="dot")))
     st_fig.add_trace(go.Scatter(x=x_conn, y=[lat_close] + list(poly_pred), name="二次多項式趨勢", line=dict(color="#e377c2", width=1.5, dash="dot")))
-
     st_fig.add_vline(x=last_dt, line_dash="dash", line_color="gray")
-    st_fig.update_layout(title=f"{ticker} 歷史 K 線與未來 {horizon} 個交易日五大統計模型走勢預測", xaxis_rangeslider_visible=False, height=560, hovermode="x unified")
+    st_fig.update_layout(title=f"{ticker} 歷史 K 線與未來 {horizon} 期五大統計模型走勢預測", xaxis_rangeslider_visible=False, height=560, hovermode="x unified")
     st.plotly_chart(st_fig, use_container_width=True)
 
-    # 4. 逐日五大統計模型預測數值對照表
-    st.subheader("未來逐日五大統計模型預測價格明細表")
+    st.subheader("未來逐期五大統計模型預測價格明細表")
     stat_table = pd.DataFrame({
         "預測交易日": future_dates.strftime("%Y-%m-%d"),
         "五大統計共識價": consensus_pred,
@@ -806,3 +783,61 @@ with t11:
     })
     st.dataframe(stat_table.style.format({"五大統計共識價": "{:,.1f}", "GBM 隨機期望價": "{:,.1f}", "Holt 指數平滑價": "{:,.1f}", "AR(5) 自回歸價": "{:,.1f}", "OU 均值回歸價": "{:,.1f}"}), use_container_width=True)
 
+with t12:
+    st.subheader(f"{ticker} 主力籌碼密集區 (VPVR)、勝率宮格與相關性結構")
+    vp_df = feat_df.tail(120).copy()
+    price_bins = np.linspace(float(vp_df["Low"].min()), float(vp_df["High"].max()), 25)
+    bin_centers = (price_bins[:-1] + price_bins[1:]) / 2
+    vol_by_price = np.zeros(len(bin_centers))
+    for idx_b in range(len(bin_centers)):
+        mask = (vp_df["Close"] >= price_bins[idx_b]) & (vp_df["Close"] < price_bins[idx_b + 1])
+        vol_by_price[idx_b] = float(vp_df.loc[mask, "Volume"].sum()) / 1000.0
+    poc_price = float(bin_centers[int(np.argmax(vol_by_price))])
+
+    g_df = feat_df.tail(60).copy()
+    up_gaps = g_df[g_df["Low"] > g_df["High"].shift(1)]
+    dn_gaps = g_df[g_df["High"] < g_df["Low"].shift(1)]
+
+    c_vp1, c_vp2, c_vp3 = st.columns(3)
+    c_vp1.metric("主力最大籌碼成本 (POC)", f"{poc_price:,.1f} 元", "站穩為支撐 / 跌破為壓力" if lat_close >= poc_price else "目前位於套牢區下方")
+    c_vp2.metric("近60期向上跳空缺口", f"{len(up_gaps)} 個", f"最近缺口 {up_gaps.index[-1].strftime('%m/%d')}" if len(up_gaps) > 0 else "無向上缺口")
+    c_vp3.metric("近60期向下跳空缺口", f"{len(dn_gaps)} 個", f"最近缺口 {dn_gaps.index[-1].strftime('%m/%d')}" if len(dn_gaps) > 0 else "無向下缺口")
+
+    vp_fig = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=list((0.72, 0.28)), horizontal_spacing=0.02, subplot_titles=("近 120 期價格走勢與主力成本線 (POC)", "價格籌碼堆積量 (VPVR 橫向分佈)"))
+    vp_fig.add_trace(go.Candlestick(x=vp_df.index, open=vp_df["Open"], high=vp_df["High"], low=vp_df["Low"], close=vp_df["Close"], increasing_line_color="#ef5350", decreasing_line_color="#26a69a", name="K線"), row=1, col=1)
+    vp_fig.add_hline(y=poc_price, line_dash="dash", line_color="#ff7f0e", annotation_text=f"POC主力成本:{poc_price:,.0f}", row=1, col=1)
+    bar_clrs = list(("#ff7f0e" if p == poc_price else "rgba(99, 110, 250, 0.55)" for p in bin_centers))
+    vp_fig.add_trace(go.Bar(x=vol_by_price, y=bin_centers, orientation="h", name="累積成交張數", marker_color=bar_clrs), row=1, col=2)
+    vp_fig.update_layout(xaxis_rangeslider_visible=False, height=460, showlegend=False)
+    st.plotly_chart(vp_fig, use_container_width=True)
+
+    col_g1, col_g2 = st.columns(2)
+    with col_g1:
+        ewma_vol = feat_df["ret_1d"].ewm(span=14).std() * np.sqrt(252) * 100
+        vol_pct_rank = float((ewma_vol.dropna() <= ewma_vol.dropna().iat[-1]).mean()) * 100
+        v_fig2 = go.Figure()
+        v_fig2.add_trace(go.Scatter(x=ewma_vol.tail(180).index, y=ewma_vol.tail(180), name="EWMA年化波動率(%)", fill="tozeroy", line=dict(color="#ab63fa", width=2)))
+        v_fig2.add_hline(y=float(ewma_vol.dropna().median()), line_dash="dash", line_color="gray", annotation_text="歷史中位數")
+        v_fig2.update_layout(title=f"動態波動率趨勢（目前處於近一年 {vol_pct_rank:.0f}% 分位）", height=360)
+        st.plotly_chart(v_fig2, use_container_width=True)
+
+    with col_g2:
+        mat_df = labeled.copy()
+        mat_df["RSI區間"] = pd.cut(mat_df["rsi_14"], bins=list((0, 35, 45, 55, 65, 100)), labels=list(("<35超賣", "35-45偏弱", "45-55中性", "55-65偏強", ">65超買")))
+        mat_df["乖離區間"] = pd.cut(mat_df["bias_20"] * 100, bins=list((-100, -5, -2, 2, 5, 100)), labels=list(("<-5%深跌", "-5~-2%", "-2~+2%", "+2~+5%", ">+5%過熱")))
+        piv_win = mat_df.pivot_table(index="RSI區間", columns="乖離區間", values="future_ret", aggfunc="mean", observed=False) * 100
+        hm_win = px.imshow(piv_win, text_auto=".1f", color_continuous_scale="RdYlGn", color_continuous_midpoint=0, title=f"「RSI × 均線乖離」未來 {horizon} 期平均報酬矩陣 (%)")
+        hm_win.update_layout(height=360)
+        st.plotly_chart(hm_win, use_container_width=True)
+
+    st.subheader("自選股漲跌相關係數熱力圖（越接近 1.0 代表越容易同漲同跌）")
+    corr_dict = dict()
+    for code in [c.strip() for c in watchlist_raw.split(",") if c.strip()]:
+        _, df_c = load_tw_stock(code, "1y")
+        if not df_c.empty and len(df_c) > 60:
+            corr_dict[code] = df_c["Close"].pct_change()
+    if len(corr_dict) >= 2:
+        corr_mat = pd.DataFrame(corr_dict).dropna().corr()
+        c_fig = px.imshow(corr_mat, text_auto=".2f", color_continuous_scale="RdBu_r", zmin=-1, zmax=1, title="自選股日報酬相關係數矩陣")
+        c_fig.update_layout(height=380)
+        st.plotly_chart(c_fig, use_container_width=True)

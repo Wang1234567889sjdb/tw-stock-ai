@@ -21,6 +21,7 @@ with st.sidebar:
     strategy_mode = st.selectbox("進場位階濾網", ["逆勢低接（超跌反彈）", "AI 全市場判斷", "順勢突破（多頭動能）"])
     model_type = st.selectbox("AI 決策引擎", ["三模型投票集成 (Ensemble)", "Random Forest", "XGBoost", "Gradient Boosting"])
     period = st.selectbox("歷史資料區間", ["2y", "3y", "5y"], index=1)
+    tf_choice = st.selectbox("K線時間週期", ["日線 (Daily)", "週線 (Weekly)", "月線 (Monthly)"])
     st.header("2. 預測週期與門檻")
     horizon = st.slider("預測持有天數 (N)", 3, 20, 10)
     min_goal = st.slider("有效上漲門檻 (%)", 0.0, 5.0, 1.0, 0.5) / 100.0
@@ -132,9 +133,16 @@ raw_p = load_ohlcv(ticker, period)
 if raw_p.empty:
     ticker = f"{stock_id}.TWO"
     raw_p = load_ohlcv(ticker, period)
-if raw_p.empty or len(raw_p) < 150:
+
+if "週線" in tf_choice and not raw_p.empty:
+    raw_p = raw_p.resample("W-FRI").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
+elif "月線" in tf_choice and not raw_p.empty:
+    raw_p = raw_p.resample("ME").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
+
+if raw_p.empty or len(raw_p) < 25:
     st.error("找不到足夠歷史資料，請確認台股代號。")
     st.stop()
+
 
 raw_m = load_ohlcv("^TWII", period)
 feat_df, features = build_features(raw_p, raw_m, horizon, min_goal, use_sl_tp, sl_pct, tp_pct)
@@ -181,7 +189,8 @@ k3.metric("AUC / 準確率", f"{auc:.2f} / {acc*100:.0f}%")
 k4.metric(f"勝率({len(trig)}次)", f"{win_r*100:.1f}%" if len(trig) else "0次", f"賺賠比 {payoff:.2f}")
 k5.metric("策略總報酬", f"{s_ret*100:+.1f}%", f"買進持有{b_ret*100:+.1f}%")
 
-t1, t2, t3, t4, t5, t6, t7, t8 = st.tabs(["1. 四層圖＋扇形", "2. 資金與熱力圖", "3. 多股氣泡雷達", "4. 三模型＋雷達", "5. 報表與資料庫", "6. 自動尋優＋VaR", "7. 全球機構武器庫", "8. 未來走勢與AI建議"])
+t1, t2, t3, t4, t5, t6, t7, t8, t9 = st.tabs(["1. 四層圖＋扇形", "2. 資金與熱力圖", "3. 多股氣泡雷達", "4. 三模型＋雷達", "5. 報表與資料庫", "6. 自動尋優＋VaR", "7. 全球機構武器庫", "8. 未來走勢與AI建議", "9. 傳統看盤全指標"])
+
 
 with t1:
     pdf = test_df.tail(120)
@@ -490,6 +499,111 @@ with t8:
     })
     st.dataframe(proj_table.style.format({"悲觀下緣價(元)": "{:,.1f}", "AI 基準預測價(元)": "{:,.1f}", "樂觀上緣價(元)": "{:,.1f}", "預期累計漲跌": "{:+.2%}"}), use_container_width=True)
 
+with t9:
+    from datetime import timezone, timedelta
+    tw_now = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+    st.subheader(f"{ticker} 傳統看盤全指標與估值總覽（{tf_choice}）")
+    st.caption(f"台北時間更新：{tw_now} (CST) ｜ 資料最新交易日：{lat_date}")
+
+    # 1. 基本面與 52 週高低估值卡片
+    try:
+        tk_info = yf.Ticker(ticker).info
+        pe_val = tk_info.get("trailingPE", None)
+        pb_val = tk_info.get("priceToBook", None)
+        dy_val = tk_info.get("dividendYield", None)
+    except Exception:
+        pe_val, pb_val, dy_val = None, None, None
+
+    hi_52w = float(raw_p["High"].tail(252).max())
+    lo_52w = float(raw_p["Low"].tail(252).min())
+    vol_lots_now = float(raw_p["Volume"].iat[-1]) / 1000.0
+    amt_bil_now = (lat_close * float(raw_p["Volume"].iat[-1])) / 1e8
+
+    f1, f2, f3, f4, f5 = st.columns(5)
+    f1.metric("本益比 (PE)", f"{pe_val:.1f} 倍" if pe_val else "N/A", f"淨值比 {pb_val:.2f}" if pb_val else "")
+    f2.metric("現金殖利率", f"{dy_val*100:.2f}%" if dy_val else "N/A")
+    f3.metric("52週最高 / 最低", f"{hi_52w:,.0f} / {lo_52w:,.0f}", f"距高點 {(lat_close/hi_52w-1)*100:+.1f}%")
+    f4.metric("最新成交量 / 金額", f"{vol_lots_now:,.0f} 張", f"約 {amt_bil_now:,.1f} 億元")
+
+    # 計算完整均線、KD(9,3,3) 與 MACD(12,26,9)
+    tv = raw_p.tail(150).copy()
+    for w in (5, 10, 20, 60, 120, 240):
+        tv[f"MA{w}"] = raw_p["Close"].rolling(w).mean().tail(150)
+
+    low_9 = raw_p["Low"].rolling(9).min()
+    high_9 = raw_p["High"].rolling(9).max()
+    rsv = (raw_p["Close"] - low_9) / (high_9 - low_9).replace(0, np.nan) * 100
+    tv["K9"] = rsv.ewm(com=2, adjust=False).mean().tail(150)
+    tv["D9"] = tv["K9"].ewm(com=2, adjust=False).mean()
+
+    ema12 = raw_p["Close"].ewm(span=12, adjust=False).mean()
+    ema26 = raw_p["Close"].ewm(span=26, adjust=False).mean()
+    tv["DIF"] = (ema12 - ema26).tail(150)
+    tv["DEA"] = tv["DIF"].ewm(span=9, adjust=False).mean()
+    tv["MACD_HIST"] = tv["DIF"] - tv["DEA"]
+
+    k_now, d_now = float(tv["K9"].iat[-1]), float(tv["D9"].iat[-1])
+    f5.metric("KD(9,3,3) 指標", f"K:{k_now:.1f} / D:{d_now:.1f}", "黃金交叉偏多" if k_now > d_now else "死亡交叉偏空")
+
+    # 2. 費波那契黃金切割位計算（近 120 根 K 線）
+    fib_hi = float(tv["High"].tail(120).max())
+    fib_lo = float(tv["Low"].tail(120).min())
+    fib_diff = fib_hi - fib_lo
+    fib_levels = {
+        "0.0% (波段高點)": fib_hi,
+        "23.6% (強勢回檔)": fib_hi - 0.236 * fib_diff,
+        "38.2% (黃金支撐)": fib_hi - 0.382 * fib_diff,
+        "50.0% (多空中線)": fib_hi - 0.500 * fib_diff,
+        "61.8% (深幅防守)": fib_hi - 0.618 * fib_diff,
+        "100.0% (波段低點)": fib_lo,
+    }
+
+    # 3. 傳統四層專業看盤主圖（K線均線＋黃金切割 / 成交量 / MACD / KD）
+    tv_fig = make_subplots(
+        rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03,
+        row_heights=list((0.48, 0.16, 0.18, 0.18)),
+        subplot_titles=(f"{ticker} {tf_choice}（MA5/10/20/60/120/240 ＋ 黃金切割）", "成交量（張）與 5/20 均量", "MACD (12, 26, 9)", "KD 隨機指標 (9, 3, 3)"),
+    )
+    tv_fig.add_trace(go.Candlestick(x=tv.index, open=tv["Open"], high=tv["High"], low=tv["Low"], close=tv["Close"], increasing_line_color="#ef5350", decreasing_line_color="#26a69a", name="K線"), row=1, col=1)
+    for w, clr in ((5, "#1f77b4"), (10, "#9467bd"), (20, "#ff7f0e"), (60, "#2ca02c"), (120, "#8c564b"), (240, "#e377c2")):
+        if tv[f"MA{w}"].notna().any():
+            tv_fig.add_trace(go.Scatter(x=tv.index, y=tv[f"MA{w}"], name=f"MA{w}", line=dict(color=clr, width=1.1)), row=1, col=1)
+    for lbl_f, val_f in list(fib_levels.items())[1:-1]:
+        tv_fig.add_hline(y=val_f, line_dash="dot", line_color="rgba(120,120,120,0.45)", annotation_text=f"{lbl_f[:5]}:{val_f:,.0f}", row=1, col=1)
+
+    v_clrs = ["#ef5350" if c >= o else "#26a69a" for c, o in zip(tv["Close"], tv["Open"])]
+    tv_fig.add_trace(go.Bar(x=tv.index, y=tv["Volume"] / 1000.0, name="成交量(張)", marker_color=v_clrs), row=2, col=1)
+    tv_fig.add_trace(go.Scatter(x=tv.index, y=(tv["Volume"] / 1000.0).rolling(5).mean(), name="5日均量", line=dict(color="#1f77b4", width=1)), row=2, col=1)
+    tv_fig.add_trace(go.Scatter(x=tv.index, y=(tv["Volume"] / 1000.0).rolling(20).mean(), name="20日均量", line=dict(color="#ff7f0e", width=1)), row=2, col=1)
+
+    m_clrs = ["#ef5350" if v >= 0 else "#26a69a" for v in tv["MACD_HIST"].fillna(0)]
+    tv_fig.add_trace(go.Bar(x=tv.index, y=tv["MACD_HIST"], name="MACD柱", marker_color=m_clrs), row=3, col=1)
+    tv_fig.add_trace(go.Scatter(x=tv.index, y=tv["DIF"], name="DIF快線", line=dict(color="#ff7f0e", width=1.3)), row=3, col=1)
+    tv_fig.add_trace(go.Scatter(x=tv.index, y=tv["DEA"], name="DEA慢線", line=dict(color="#1f77b4", width=1.3)), row=3, col=1)
+
+    tv_fig.add_trace(go.Scatter(x=tv.index, y=tv["K9"], name="K9線", line=dict(color="#ff7f0e", width=1.4)), row=4, col=1)
+    tv_fig.add_trace(go.Scatter(x=tv.index, y=tv["D9"], name="D9線", line=dict(color="#1f77b4", width=1.4)), row=4, col=1)
+    tv_fig.add_hline(y=80, line_dash="dot", line_color="red", row=4, col=1)
+    tv_fig.add_hline(y=20, line_dash="dot", line_color="green", row=4, col=1)
+
+    tv_fig.update_layout(xaxis_rangeslider_visible=False, height=880, hovermode="x unified")
+    st.plotly_chart(tv_fig, use_container_width=True)
+
+    # 4. 均線與費波那契支撐壓力明細表
+    c_m1, c_m2 = st.columns(2)
+    with c_m1:
+        st.subheader("六大均線位置與乖離率")
+        ma_rows = list()
+        for w in (5, 10, 20, 60, 120, 240):
+            mv = tv[f"MA{w}"].iat[-1]
+            if pd.notna(mv):
+                ma_rows.append({"均線週期": f"MA{w}", "均線價格": float(mv), "目前乖離率": (lat_close / float(mv) - 1) * 100, "狀態": "股價在均線上(多)" if lat_close >= float(mv) else "股價在均線下(空)"})
+        st.dataframe(pd.DataFrame(ma_rows).style.format({"均線價格": "{:,.1f}", "目前乖離率": "{:+.2f}%"}), use_container_width=True)
+    with c_m2:
+        st.subheader("費波那契黃金切割支撐壓力位")
+        fib_df = pd.DataFrame(list(fib_levels.items()), columns=list(("黃金切割位階", "參考價位(元)")))
+        fib_df["距離現價"] = (fib_df["參考價位(元)"] / lat_close - 1) * 100
+        st.dataframe(fib_df.style.format({"參考價位(元)": "{:,.1f}", "距離現價": "{:+.2f}%"}), use_container_width=True)
 
 
 

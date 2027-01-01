@@ -833,7 +833,9 @@ with t12:
     st.subheader("自選股漲跌相關係數熱力圖（越接近 1.0 代表越容易同漲同跌）")
     corr_dict = dict()
     for code in [c.strip() for c in watchlist_raw.split(",") if c.strip()]:
-        _, df_c = load_tw_stock(code, "1y")
+        df_c = load_ohlcv(f"{code}.TW", "1y")
+        if df_c.empty:
+            df_c = load_ohlcv(f"{code}.TWO", "1y")
         if not df_c.empty and len(df_c) > 60:
             corr_dict[code] = df_c["Close"].pct_change()
     if len(corr_dict) >= 2:

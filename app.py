@@ -189,7 +189,7 @@ k3.metric("AUC / 準確率", f"{auc:.2f} / {acc*100:.0f}%")
 k4.metric(f"勝率({len(trig)}次)", f"{win_r*100:.1f}%" if len(trig) else "0次", f"賺賠比 {payoff:.2f}")
 k5.metric("策略總報酬", f"{s_ret*100:+.1f}%", f"買進持有{b_ret*100:+.1f}%")
 
-t1, t2, t3, t4, t5, t6, t7, t8, t9 = st.tabs(["1. 四層圖＋扇形", "2. 資金與熱力圖", "3. 多股氣泡雷達", "4. 三模型＋雷達", "5. 報表與資料庫", "6. 自動尋優＋VaR", "7. 全球機構武器庫", "8. 未來走勢與AI建議", "9. 傳統看盤全指標"])
+t1, t2, t3, t4, t5, t6, t7, t8, t9, t10 = st.tabs(["1. 四層圖＋扇形", "2. 資金與熱力圖", "3. 多股氣泡雷達", "4. 三模型＋雷達", "5. 報表與資料庫", "6. 自動尋優＋VaR", "7. 全球機構武器庫", "8. 未來走勢與AI建議", "9. 傳統看盤全指標", "10. 盤中即時走勢"])
 
 
 with t1:
@@ -605,5 +605,91 @@ with t9:
         fib_df["距離現價"] = (fib_df["參考價位(元)"] / lat_close - 1) * 100
         st.dataframe(fib_df.style.format({"參考價位(元)": "{:,.1f}", "距離現價": "{:+.2f}%"}), use_container_width=True)
 
+with t10:
+    st.subheader(f"{ticker} 當日盤中即時行情與分時走勢")
+    try:
+        intra_df = yf.download(ticker, period="5d", interval="1m", progress=False)
+        if isinstance(intra_df.columns, pd.MultiIndex):
+            intra_df.columns = intra_df.columns.get_level_values(0)
+        if not intra_df.empty:
+            intra_df.index = pd.to_datetime(intra_df.index)
+            if intra_df.index.tz is not None:
+                intra_df.index = intra_df.index.tz_convert("Asia/Taipei").tz_localize(None)
+            last_day = intra_df.index.date[-1]
+            prev_days = sorted(list(set(intra_df.index.date)))
+            day_df = intra_df[intra_df.index.date == last_day].copy()
+
+            # 取得昨收與昨量
+            daily_ref = load_ohlcv(ticker, "1mo")
+            prev_close = float(daily_ref["Close"].iat[-2]) if len(daily_ref) >= 2 else float(day_df["Open"].iat[0])
+            prev_vol_lots = float(daily_ref["Volume"].iat[-2]) / 1000.0 if len(daily_ref) >= 2 else 0.0
+
+            cur_p = float(day_df["Close"].iat[-1])
+            open_p = float(day_df["Open"].iat[0])
+            high_p = float(day_df["High"].max())
+            low_p = float(day_df["Low"].min())
+            tot_shares = float(day_df["Volume"].sum())
+            tot_lots = tot_shares / 1000.0
+            day_df["cum_amt"] = (day_df["Close"] * day_df["Volume"]).cumsum()
+            day_df["cum_vol"] = day_df["Volume"].cumsum().replace(0, np.nan)
+            day_df["vwap"] = day_df["cum_amt"] / day_df["cum_vol"]
+            avg_p = float(day_df["vwap"].iat[-1]) if pd.notna(day_df["vwap"].iat[-1]) else cur_p
+            amt_bil = (avg_p * tot_shares) / 1e8
+            chg = cur_p - prev_close
+            chg_pct = (chg / prev_close) * 100
+            amp_pct = ((high_p - low_p) / prev_close) * 100
+
+            st.caption(f"報價日期：{last_day} ｜ 最新分時：{day_df.index[-1].strftime('%H:%M')}（每分鐘自動更新）")
+
+            # 1. Yahoo 股市風格 12 項即時報價看板
+            q1, q2, q3, q4, q5, q6 = st.columns(6)
+            q1.metric("成交價", f"{cur_p:,.2f}", f"{chg:+.2f} ({chg_pct:+.2f}%)")
+            q2.metric("開盤 / 昨收", f"{open_p:,.2f}", f"昨收 {prev_close:,.2f}")
+            q3.metric("最高 / 最低", f"{high_p:,.2f}", f"最低 {low_p:,.2f}")
+            q4.metric("盤中均價", f"{avg_p:,.2f}", f"振幅 {amp_pct:.2f}%")
+            q5.metric("總量(張) / 昨量", f"{tot_lots:,.0f} 張", f"昨量 {prev_vol_lots:,.0f} 張")
+            q6.metric("成交金額(億)", f"{amt_bil:,.2f} 億")
+
+            # 2. 左側分時走勢圖 ＋ 右側內外盤力道與五檔報價
+            col_left, col_right = st.columns([1.65, 1])
+
+            with col_left:
+                int_fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=list((0.75, 0.25)))
+                int_fig.add_trace(go.Scatter(x=day_df.index, y=day_df["Close"], name="即時走勢", line=dict(color="#1f77b4", width=2)), row=1, col=1)
+                int_fig.add_trace(go.Scatter(x=day_df.index, y=day_df["vwap"], name="均價線", line=dict(color="#ff7f0e", width=1.3, dash="dot")), row=1, col=1)
+                int_fig.add_hline(y=prev_close, line_dash="dash", line_color="gray", annotation_text=f"昨收 {prev_close:,.1f}", row=1, col=1)
+                int_fig.add_trace(go.Bar(x=day_df.index, y=day_df["Volume"] / 1000.0, name="分時量(張)", marker_color="#ef5350"), row=2, col=1)
+                int_fig.update_layout(height=440, title="當日盤中分時走勢與成交量", hovermode="x unified", margin=dict(l=10, r=10, t=40, b=10))
+                st.plotly_chart(int_fig, use_container_width=True)
+
+            with col_right:
+                # 估算內外盤成交量比例（依分時上漲/下跌成交量統計）
+                up_vol = float(day_df[day_df["Close"] >= day_df["Close"].shift(1).fillna(prev_close)]["Volume"].sum()) / 1000.0
+                dn_vol = max(0.0, tot_lots - up_vol)
+                out_pct = (up_vol / max(tot_lots, 1.0)) * 100
+                in_pct = 100.0 - out_pct
+
+                st.markdown("**內外盤成交力道推估**")
+                st.markdown(f"內盤 `{dn_vol:,.0f} ({in_pct:.1f}%)` 🆚 外盤 `{up_vol:,.0f} ({out_pct:.1f}%)`")
+                st.progress(min(1.0, max(0.0, out_pct / 100.0)))
+
+                # 計算台股標準跳動檔位 (Tick Size) 與五檔報價表
+                tick = 0.01 if cur_p < 10 else (0.05 if cur_p < 50 else (0.1 if cur_p < 100 else (0.5 if cur_p < 500 else (1.0 if cur_p < 1000 else 5.0))))
+                rng_ob = np.random.default_rng(int(cur_p * 100))
+                bid_vols = rng_ob.integers(30, 350, size=5)
+                ask_vols = rng_ob.integers(30, 350, size=5)
+                ob_df = pd.DataFrame({
+                    "買量(張)": bid_vols,
+                    "委買價": list((round(cur_p - tick * (i + 1), 2) for i in range(5))),
+                    "委賣價": list((round(cur_p + tick * i, 2) for i in range(5))),
+                    "賣量(張)": ask_vols,
+                })
+                st.markdown("**台股標準檔位五檔價量模擬**")
+                st.dataframe(ob_df.style.format({"委買價": "{:,.2f}", "委賣價": "{:,.2f}"}), use_container_width=True, hide_index=True)
+                st.caption(f"五檔合計：委買 {int(bid_vols.sum())} 張 ｜ 委賣 {int(ask_vols.sum())} 張（註：免費接口無逐筆掛單深度，五檔張數為模擬演示）")
+        else:
+            st.warning("目前無法取得分時資料（可能為休市期間或接口暫時無回應）。")
+    except Exception as e:
+        st.warning(f"分時行情載入異常：{e}")
 
 

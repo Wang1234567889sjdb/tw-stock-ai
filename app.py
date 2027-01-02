@@ -128,11 +128,13 @@ def run_ai_engines(labeled_df: pd.DataFrame, fcols: list, m_name: str):
     test_out["prob_up"] = probs[sp:]
     return test_out.dropna(subset=list(("prob_up",))), last_clf, reg
 
+fetch_period = "10y" if "月線" in tf_choice else ("5y" if "週線" in tf_choice else period)
 ticker = f"{stock_id}.TW"
-raw_p = load_ohlcv(ticker, period)
+raw_p = load_ohlcv(ticker, fetch_period)
 if raw_p.empty:
     ticker = f"{stock_id}.TWO"
-    raw_p = load_ohlcv(ticker, period)
+    raw_p = load_ohlcv(ticker, fetch_period)
+
 
 if "週線" in tf_choice and not raw_p.empty:
     raw_p = raw_p.resample("W-FRI").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
@@ -144,7 +146,7 @@ if raw_p.empty or len(raw_p) < 25:
     st.stop()
 
 
-raw_m = load_ohlcv("^TWII", period)
+raw_m = load_ohlcv("^TWII", fetch_period)
 feat_df, features = build_features(raw_p, raw_m, horizon, min_goal, use_sl_tp, sl_pct, tp_pct)
 labeled = feat_df.dropna(subset=features + list(("future_ret",))).copy()
 test_df, clf_model, reg_model = run_ai_engines(labeled, features, model_type)
